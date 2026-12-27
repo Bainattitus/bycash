@@ -6,7 +6,7 @@
 // Hace dos cosas: recibir un pago del atajo (lo deja en el buzón, sin abrir nada) y enseñar la app.
 // Solo usa internet para descargarse: al instalar y al pulsar «Buscar versión nueva». Nunca manda datos.
 const WEB = 'https://bainattitus.github.io/bycash/';
-const VERSION = '1.1';
+const VERSION = '1.2';
 // Solo en las pruebas: dirección a la que se cuenta por qué paso va y qué error sale. Nunca lleva gastos. En lo publicado va vacía.
 const DIAGNOSTICO = '';
 function paso(t) {
@@ -173,16 +173,14 @@ const atiende = {
       if (fm.fileExists(DATOS)) fm.move(DATOS, fm.joinPath(CASA, 'datos-danados-' + Date.now() + '.txt'));
       if (fm.fileExists(RESERVA)) fm.remove(RESERVA);
     }
-    return { datos, danados, copia: copias().pop() || null, version: VERSION };
+    return { datos, danados, copia: copias().pop() || null, version: VERSION, instalando: !!module.instalando };
   },
   buzon() { return { cartas: cartas() }; },
   hola(m) { paso('por dentro: alto ' + m.alto + ', ' + m.estado + ', pintadas ' + m.pintadas + ', letras ' + m.letras + ', fallos ' + JSON.stringify(m.fallos)); return { ok: true }; },
   tocada() { return { ok: true }; },
   guardar,
   ajustes(m) { fm.writeString(AJUSTES, JSON.stringify(m.ajustes)); return { ok: true }; },
-  /** El icono, a Fotos (el iPhone pide permiso la primera vez); y la dirección que abre ByCash, al portapapeles, para no escribirla. */
-  icono(m) { Pasteboard.copy('scriptable:///run/ByCash'); Photos.save(Image.fromData(Data.fromBase64String(m.png))); return { ok: true }; },
-  abrir(m) { if (!SE_ABRE.test(m.url)) throw new Error('Enlace no permitido'); Safari.open(m.url); return { ok: true }; },
+  abrir(m) { if (!SE_ABRE.test(m.url) && m.url !== WEB + 'icono/') throw new Error('Enlace no permitido'); Safari.open(m.url); return { ok: true }; },
   exportar(m) {
     const i = nube();
     if (!i) throw new Error('Activa iCloud Drive para Scriptable en los Ajustes del iPhone');
@@ -271,8 +269,8 @@ async function ensenar(nombre) {
 
 async function abrir() {
   prepararCarpetas();
-  // La pantalla guardada tiene que ser de esta misma versión: si no, se descarga otra vez.
-  if (!(leer(PAGINA) || '').includes("var VERSION = '" + VERSION + "';")) fm.writeString(PAGINA, await bajarPagina());
+  // La pantalla guardada tiene que ser de esta misma versión: si no, se descarga otra vez. Al instalar, siempre.
+  if (module.instalando || !(leer(PAGINA) || '').includes("var VERSION = '" + VERSION + "';")) fm.writeString(PAGINA, await bajarPagina());
   // Recién instalada, el código pegado aún está en marcha y abierto: se borra la próxima vez.
   if (!module.instalando) quitarInstalador();
   else if (fm.fileExists(FORMA)) fm.remove(FORMA);
