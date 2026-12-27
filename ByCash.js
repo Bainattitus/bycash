@@ -6,7 +6,7 @@
 // Hace dos cosas: recibir un pago del atajo (lo deja en el buzón, sin abrir nada) y enseñar la app.
 // Solo usa internet para descargarse: al instalar y al pulsar «Buscar versión nueva». Nunca manda datos.
 const WEB = 'https://bainattitus.github.io/bycash/';
-const VERSION = '1.0';
+const VERSION = '1.1';
 // Solo en las pruebas: dirección a la que se cuenta por qué paso va y qué error sale. Nunca lleva gastos. En lo publicado va vacía.
 const DIAGNOSTICO = '';
 function paso(t) {
@@ -36,9 +36,11 @@ function leer(ruta) { return fm.fileExists(ruta) ? fm.readString(ruta) : null; }
 // Va a un archivo propio y no a los datos: así no se pisa con la app si está abierta, y pesa tan poco que al iPhone no le cuesta.
 function recibir(entrada) {
   prepararCarpetas();
-  let cuerpo = entrada === null || entrada === undefined ? {} : entrada;
+  // Desde Scriptable 1.8.3, según el tipo de entrada que se elija, el pago llega suelto, como texto o dentro de una lista de uno.
+  const suelto = (x) => (Array.isArray(x) && x.length === 1 ? x[0] : x);
+  let cuerpo = entrada === null || entrada === undefined ? {} : suelto(entrada);
   if (typeof cuerpo === 'string') {
-    try { cuerpo = JSON.parse(cuerpo); } catch (e) { cuerpo = { aviso: cuerpo }; }
+    try { cuerpo = suelto(JSON.parse(cuerpo)); } catch (e) { cuerpo = { aviso: cuerpo }; }
   }
   if (typeof cuerpo !== 'object' || cuerpo === null || Array.isArray(cuerpo)) cuerpo = { aviso: String(cuerpo) };
   const limpio = {};
