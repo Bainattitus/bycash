@@ -3,7 +3,7 @@
 // Si no hay cobertura, el pago espera aquí y sale con el siguiente. En tu iCloud quedan los pagos y las copias que pide la app.
 // Lo descarga y lo pone en marcha el código que se pega en Scriptable (instalador.js), que le da las «llaves» de tu app.
 const WEB = 'https://bainattitus.github.io/bycash/';
-const VERSION = '2.0';
+const VERSION = '2.1';
 // Solo en las pruebas: dirección a la que se cuenta por qué paso va y qué error sale. Nunca lleva gastos. En lo publicado va vacía.
 const DIAGNOSTICO = '';
 async function paso(t) {
@@ -233,6 +233,20 @@ function guardarCopia(texto) {
   if (i.n.readString(i.de(n)) !== texto) throw new Error('No se ha podido guardar en tu iCloud.');
   for (const x of i.n.listContents(i.carpeta).filter((y) => /^Copia \d{4}-\d\d-\d\d\.txt$/.test(y)).sort().slice(0, -COPIAS)) i.n.remove(i.de(x));
 }
+/** Una vez al día, después de un pago que ha salido bien, mira si este archivo tiene versión nueva. Solo la guarda si llega entera y se puede leer. */
+async function ponerseAlDia() {
+  const nota = fm.joinPath(CASA, 'revisado.txt'), sitio = fm.joinPath(CASA, 'pagos.js');
+  try {
+    if (fm.fileExists(nota) && Date.now() - Number(fm.readString(nota)) < 864e5) return;
+    const r = new Request(WEB + 'pagos.js?t=' + Date.now());
+    r.timeoutInterval = 8;
+    const t = await r.loadString();
+    if (!t.trim().endsWith('// fin de ByCash')) return;
+    new (async () => {}).constructor('llaves', t); // si trae un error de escritura, falla aquí y se queda la de antes
+    if (t !== fm.readString(sitio)) fm.writeString(sitio, t);
+    fm.writeString(nota, String(Date.now()));
+  } catch (e) { await paso('versión nueva: ' + ((e && e.message) || e)); }
+}
 async function decir(titulo, texto) {
   const a = new Alert();
   a.title = titulo;
@@ -245,9 +259,10 @@ prepararCarpetas();
 const recado = args.shortcutParameter, pide = args.queryParameters || {};
 if (config.runsWithSiri || (recado !== null && recado !== undefined && recado !== '')) {
   const que = recibir(recado);
-  let sale;
-  try { await enviar(); sale = que ? 'Apuntado en ByCash: ' + que : 'El atajo ya habla con ByCash'; } catch (e) { sale = 'Guardado; entrará en ByCash más tarde. ' + e.message; }
+  let sale, bien = false;
+  try { await enviar(); bien = true; sale = que ? 'Apuntado en ByCash: ' + que : 'El atajo ya habla con ByCash'; } catch (e) { sale = 'Guardado; entrará en ByCash más tarde. ' + e.message; }
   await copiarPagos();
+  if (bien) await ponerseAlDia();
   Script.setShortcutOutput(sale);
 } else {
   try {

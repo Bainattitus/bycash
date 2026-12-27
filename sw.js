@@ -1,6 +1,6 @@
 // La parte de ByCash que sigue despierta con la app cerrada: recibe los pagos y guarda la app para abrirla sin cobertura.
 // No manda nada a ningún sitio. Los pagos los manda Scriptable desde este mismo iPhone, cifrados: solo se pueden abrir aquí.
-const GUARDADO = 'bycash-app-2.0-3f3c2804be', COSAS = ['./', 'manifest.webmanifest', 'icono.png'];
+const GUARDADO = 'bycash-app-2.1-c7b4464aa2', COSAS = ['./', 'manifest.webmanifest', 'icono.png'];
 // Dónde guarda ByCash las cosas en este iPhone. Lo usan la pantalla y sw.js, que es quien recibe los pagos con la app cerrada.
 const CAJA = (function () {
   let abierta = null;

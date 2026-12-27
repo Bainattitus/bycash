@@ -729,6 +729,27 @@ h2 small { font-family: var(--f-texto); font-size: 13px; font-weight: 500; color
 .conectar .alta-hueco { margin-top: 20px; }
 .alta-cada { margin: 14px 0 6px; }
 .alta-cada .chip { flex: 1; min-height: 44px; text-align: center; }
+
+/* ── Arriba, bajo la hora ──
+   El iPhone desenfoca lo que hay detrás de la hora y unos 34 puntos más (medido en una captura de iOS 27) y no se puede apagar desde una web.
+   Lo fijo empieza por debajo y ese trozo se funde con lo de arriba. En Safari no hay hueco: vale 0. */
+:root { --fundido: min(34px, env(safe-area-inset-top, 0px)); --cima: var(--billete-2); }
+:root[data-color="amarillo"] { --cima: #000; }
+.barra-estado {
+  height: calc(env(safe-area-inset-top, 0px) + var(--fundido));
+  background: linear-gradient(var(--cima) calc(100% - var(--fundido)), color-mix(in srgb, var(--cima) 82%, transparent) calc(100% - var(--fundido) * .72), color-mix(in srgb, var(--cima) 28%, transparent) calc(100% - var(--fundido) * .3), transparent);
+}
+.billete {
+  --hora: env(safe-area-inset-top, 0px);
+  padding-top: calc(var(--hora) + max(6px, var(--fundido) - 4px)); z-index: 7;
+  /* De negro al color del billete poco a poco, para que no se vea dónde empieza. */
+  background: linear-gradient(var(--cima) calc(var(--hora) + var(--fundido) * .4), color-mix(in srgb, var(--cima) 78%, transparent) calc(var(--hora) + var(--fundido) * 1.4), color-mix(in srgb, var(--cima) 30%, transparent) calc(var(--hora) + var(--fundido) * 3.4), transparent calc(var(--hora) + var(--fundido) * 5)),
+    radial-gradient(130% 100% at 100% 0%, var(--billete) 0%, var(--billete-2) 75%);
+}
+.pie-colores { position: relative; z-index: 7; }
+/* El buscador se queda pegado más abajo; lo que pasa por encima de él, tapado. La cabecera va por delante. */
+.herramientas { top: calc(env(safe-area-inset-top, 0px) + var(--fundido)); }
+.herramientas::before { content: ""; position: absolute; left: calc(-1 * var(--lado-i)); right: calc(-1 * var(--lado-d)); bottom: 100%; height: var(--fundido); background: var(--bg); }
 /* Bricolage Grotesque y DM Mono, con licencia libre (SIL OFL). */
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -3437,7 +3458,7 @@ window.BYCASH = (function () {
 (function () {
   'use strict';
   // Súbela en cada cambio, aquí y en version.json: si la de la web es otra, la app se recarga sola (ver buscarVersionNueva).
-  var VERSION = '2.0';
+  var VERSION = '2.1';
   var SIN = 'Sin categoría';
   var GUARDADA = 'gastos-conexion';
   var SIN_AVISO = 'gastos-sin-aviso-instalar';
@@ -5775,6 +5796,8 @@ window.BYCASH = (function () {
     cargar();
     desdeAviso = false;
     mirarAtajo();
+    decirNueva();
+    mirarNueva();
     // Un pago con la app abierta (o al volver a ella) sale enseguida, sin tener que actualizar: sw.js avisa y, por si acaso, se mira cada poco.
     vigia = setInterval(function () { if (!document.hidden) traer(); }, 4000);
   }
@@ -5880,13 +5903,42 @@ window.BYCASH = (function () {
       }).catch(function () { avisar('No se pudo mirar.'); });
     });
   }
+  // ── Se pone al día sola ──
+  // Al abrirla y al volver a ella mira si hay versión nueva; sw.js la baja por detrás. Se estrena enseguida si aún no has tocado nada;
+  // si ya la estás usando, la próxima vez que vuelvas, para no dejarte un gasto a medias.
+  var nuevaLista = false, tocada = false, mirada = 0;
+  function mirarNueva() {
+    if (!('serviceWorker' in navigator) || window.API_PRUEBA || Date.now() - mirada < 3600000) return;
+    mirada = Date.now();
+    navigator.serviceWorker.ready.then(function (s) { return s.update(); }).catch(function () { mirada = 0; }); // sin internet: a la próxima
+  }
+  function estrenar(ya) {
+    if (!ya) {
+      if (!nuevaLista || tocada || document.hidden || $('app').hidden || $('hoja').classList.contains('abierta')) return;
+      if (Date.now() - (+window.sessionStorage.getItem('bycash-recarga') || 0) < 60000) return;
+    }
+    window.sessionStorage.setItem('bycash-recarga', String(Date.now()));
+    location.reload();
+  }
+  if ('serviceWorker' in navigator) {
+    var habia = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', function () { if (habia) { nuevaLista = true; estrenar(); } habia = true; });
+    document.addEventListener('pointerdown', function () { tocada = true; }, true);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) return; tocada = false; estrenar(); mirarNueva(); });
+  }
+  function decirNueva() {
+    var antes = window.MEMORIA.getItem('version');
+    window.MEMORIA.setItem('version', VERSION);
+    if (antes && antes !== VERSION) setTimeout(function () { avisar('ByCash se ha puesto al día.'); }, $('intro') ? 2700 : 300);
+  }
   function buscarNueva() {
+    if (nuevaLista) { estrenar(true); return; }
     avisar('Mirando…');
     navigator.serviceWorker.ready.then(function (s) {
       return s.update().then(function (n) {
         var nueva = (n || s).installing || (n || s).waiting;
         if (!nueva) { avisar('Tienes la última versión.'); return; }
-        nueva.addEventListener('statechange', function () { if (nueva.state === 'activated') avisar('Actualizada. Ciérrala y ábrela otra vez.'); });
+        nueva.addEventListener('statechange', function () { if (nueva.state === 'activated') estrenar(true); });
       });
     }).catch(function () { avisar('No se pudo mirar. ¿Tienes internet?'); });
   }
@@ -5914,7 +5966,7 @@ window.BYCASH = (function () {
     [['enlace', 'Que los pagos entren solos', 'Ponerlo o comprobar que funciona', function () { guiar().catch(function () { avisar('No se pudo abrir.'); }); }],
       ['repetir', 'Copias de seguridad', 'Guardar, recuperar y cada cuánto', abrirCopias],
       ['hoja', 'Guardar en una hoja de cálculo', 'Para abrirla con Excel o Numbers', guardarCsv],
-      ['repetir', 'Buscar versión nueva', 'Solo se conecta a internet para esto', buscarNueva],
+      ['repetir', 'Buscar versión nueva', 'Se actualiza sola; aquí, si tienes prisa', buscarNueva],
       ['etiqueta', '¿Va todo bien?', 'Los pagos, la copia y la versión', abrirEstado],
       ['borrar', 'Borrar todo', 'Todos tus gastos', abrirBorrarTodo]
     ].forEach(function (o) {
