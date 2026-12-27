@@ -750,6 +750,16 @@ h2 small { font-family: var(--f-texto); font-size: 13px; font-weight: 500; color
 /* El buscador se queda pegado más abajo; lo que pasa por encima de él, tapado. La cabecera va por delante. */
 .herramientas { top: calc(env(safe-area-inset-top, 0px) + var(--fundido)); }
 .herramientas::before { content: ""; position: absolute; left: calc(-1 * var(--lado-i)); right: calc(-1 * var(--lado-d)); bottom: 100%; height: var(--fundido); background: var(--bg); }
+
+/* ── La cuenta conjunta ── */
+.hoja .texto { font-size: 16px; line-height: 1.45; color: var(--ink-2); margin: 0 0 4px; text-wrap: pretty; }
+.hoja .error { color: var(--bad); font-size: 15px; margin: 10px 0 0; }
+.hoja .entrada.pegar { margin-top: 12px; resize: none; font-size: 16px; line-height: 1.4; }
+.hoja .opcion[aria-pressed] { min-height: 44px; padding: 9px 16px; font-size: 15px; }
+.hoja .quitar { width: 100%; margin-top: 22px; }
+.hoja .al-dia::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
+.hoja .al-dia.bien::before { background: #34c759; }
+.hoja .separada { margin-top: 18px; }
 /* Bricolage Grotesque y DM Mono, con licencia libre (SIL OFL). */
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -863,6 +873,7 @@ h2 small { font-family: var(--f-texto); font-size: 13px; font-weight: 500; color
     </section>
 
     <button class="alerta" id="falta-atajo" type="button" hidden><span aria-hidden="true">⚡</span><span class="txt">Haz que tus pagos entren solos</span><span class="ir" aria-hidden="true">›</span></button>
+    <button class="alerta" id="falta-pareja" type="button" hidden><span aria-hidden="true">👫</span><span class="txt"></span><span class="ir" aria-hidden="true">›</span></button>
     <button class="alerta" id="falta-copia" type="button" hidden><span aria-hidden="true">🗂️</span><span class="txt">Guarda una copia de tus gastos</span><span class="ir" aria-hidden="true">›</span></button>
     <button class="alerta" id="alerta" hidden><span aria-hidden="true">⚠️</span><span class="txt"></span><span class="ir" aria-hidden="true">›</span></button>
 
@@ -3292,27 +3303,120 @@ const CAJA = (function () {
       return con(modo, f, true);
     }
   }
-  return {
+  const todo = {
     con,
     leer: (k) => con('readonly', (c, b, sale) => { c.get(k).onsuccess = (e) => sale(e.target.result === undefined ? null : e.target.result); }),
     poner: (k, v) => con('readwrite', (c) => { c.put(v, k); }),
+    /** Lee y guarda en el mismo paso, para que la pantalla y sw.js no se pisen. */
+    cambiar: (k, f) => con('readwrite', (c, b, sale) => { c.get(k).onsuccess = (e) => { const v = f(e.target.result === undefined ? null : e.target.result); c.put(v, k); sale(v); }; }),
+    /** Deja cambios de la conjunta para mandárselos al otro. De cada gasto, solo el último. Va dentro de otro guardado. */
+    apuntarPasar(c, cambios) {
+      if (cambios.length) c.get('pareja-pasar').onsuccess = (e) => {
+        let l = e.target.result || [];
+        for (const x of cambios) { const antes = l.find((y) => y.k === x.k); l = l.filter((y) => y !== antes).concat(antes && antes.a && !x.x ? { ...x, a: 1 } : x); }
+        c.put(l, 'pareja-pasar');
+      };
+    },
     cartas: () => con('readonly', (c, b, sale) => { b.getAll().onsuccess = (e) => sale(e.target.result.sort((x, y) => x.ms - y.ms || (x.nombre < y.nombre ? -1 : 1)).slice(0, 200)); }),
     /** Deja en el buzón los pagos que llegan y devuelve los que no se habían visto: cada aviso repite los últimos, por si alguno se perdió. */
-    recibir: (cartas) => con('readwrite', (c, b, sale) => {
+    recibir: (cartas, paraPareja) => con('readwrite', (c, b, sale) => {
       c.get('recibidas').onsuccess = (e) => {
         const ya = e.target.result || [], nuevas = cartas.filter((x) => !ya.includes(x.nombre));
         nuevas.forEach((x) => b.put(x, x.nombre));
+        if (paraPareja) todo.apuntarPasar(c, nuevas.map(paraPareja).filter(Boolean));
         if (nuevas.length) c.put(ya.concat(nuevas.map((x) => x.nombre)).slice(-600), 'recibidas');
         sale(nuevas);
       };
     })
   };
+  return todo;
 })();
+
+// ── La cuenta conjunta, por dentro ──
+// Cada gasto de los dos lleva una clave común («k») y la hora de su último cambio («v»). Tras cada guardado se compara con lo último que se
+// compartió y sale lo que ha cambiado; al llegar algo del otro, gana lo más nuevo. En los datos: conjunta = { j, fuera, m: { k: { id, v, e } } }.
+const CJ = 'Conjunta', PAGO = /^Pagó (.+?)(?: · |$)/;
+const comoEsta = (f) => JSON.stringify([f[1], f[2], f[3]]);
+/** Al enlazarse empieza de cero: los gastos que ya estaban en la conjunta se quedan donde están. */
+function prepararConjunta(texto, con) {
+  const doc = JSON.parse(texto);
+  if (doc.conjunta && doc.conjunta.j === con.j) return texto;
+  doc.conjunta = { j: con.j, fuera: doc.hojas.Gastos.slice(1).filter((f) => f[8] === CJ).map((f) => f[7]), m: {} };
+  return JSON.stringify(doc);
+}
+const porId = (doc) => new Map(doc.hojas.Gastos.slice(1).filter((f) => f[7]).map((f) => [f[7], f]));
+/** Cómo viaja un gasto: cuándo, importe, comercio, categoría con su emoji, tarjeta y quién lo pagó. */
+function sobreGasto(doc, con) {
+  const emojis = new Map((doc.hojas['Categorías'] || []).map((f) => [f[0], f[2]]));
+  return (f) => ({ ms: Array.isArray(f[0]) ? f[0][0] : 0, i: f[1], c: f[2], cat: f[3], em: emojis.get(f[3]) || '', t: f[4], de: (PAGO.exec(f[6]) || [0, con.yo])[1] });
+}
+/** Todo lo compartido, tal como está ahora: para un iPhone nuevo o uno que ha recuperado una copia. Los borrados, también. */
+function todoLoCompartido(texto, con) {
+  const doc = JSON.parse(texto), c = doc.conjunta;
+  if (!c || c.j !== con.j) return [];
+  const filas = porId(doc), gasto = sobreGasto(doc, con);
+  return Object.keys(c.m).map((k) => { const x = c.m[k], f = filas.get(x.id); return x.x ? { k, v: x.v, x: x.x, g: {} } : f && { k, v: x.v, a: 1, g: gasto(f) }; }).filter(Boolean).sort((a, b) => a.v - b.v).slice(-400);
+}
+/** Lo que ha cambiado aquí en los gastos de los dos desde la última vez. */
+function cambiosConjunta(texto, con, ahora) {
+  const doc = JSON.parse(texto), { m, fuera } = doc.conjunta, filas = porId(doc), clave = new Map(), cambios = [], gasto = sobreGasto(doc, con);
+  for (const k of Object.keys(m)) {
+    const x = m[k], f = filas.get(x.id), v = Math.max(ahora, x.v + 1);
+    if (x.id) clave.set(x.id, k);
+    if (x.x) { if (f && f[8] === CJ) { m[k] = { id: x.id, v, e: comoEsta(f) }; cambios.push({ k, v, g: gasto(f) }); } continue; } // estaba fuera y ha vuelto
+    const [i, c] = JSON.parse(x.e);
+    if (!f) { m[k] = { v, x: 'borrado' }; cambios.push({ k, v, x: 'borrado', g: { i, c } }); } else if (f[8] !== CJ) { m[k] = { id: x.id, v, x: 'mio' }; cambios.push({ k, v, x: 'mio', g: { i, c } }); } else if (comoEsta(f) !== x.e) { m[k] = { id: x.id, v, e: comoEsta(f) }; cambios.push({ k, v, g: gasto(f) }); }
+  }
+  for (const [id, f] of filas) {
+    if (f[8] !== CJ || clave.has(id) || fuera.includes(id)) continue;
+    const k = ahora + '-' + String(id).replace(/\W/g, '').slice(0, 10);
+    m[k] = { id, v: ahora, e: comoEsta(f) };
+    cambios.push({ k, v: ahora, a: 1, g: gasto(f) });
+  }
+  return { texto: JSON.stringify(doc), cambios };
+}
+/** Apunta la clave de un gasto recién metido, que siempre entra el primero. «antes»: cuántos había. */
+function marcarNuevo(texto, k, v, antes) {
+  const doc = JSON.parse(texto), g = doc.hojas.Gastos;
+  if (g.length > antes) doc.conjunta.m[k] = { id: g[1][7], v, e: comoEsta(g[1]) };
+  return { texto: JSON.stringify(doc), hubo: g.length > antes };
+}
+/** Pone aquí un cambio hecho por el otro. */
+function aplicarCambio(texto, c, con) {
+  let doc = JSON.parse(texto);
+  const x = doc.conjunta.m[c.k];
+  if (x && x.v >= c.v) return { texto, hubo: false };
+  const G = doc.hojas.Gastos, n = x && x.id ? G.findIndex((f, i) => i && f[7] === x.id) : -1, f = n > 0 ? G[n] : null, g = c.g || {}, SIN = 'Sin categoría';
+  if (c.x) {
+    // Si dice que era cosa suya o mía y lo pagué yo, vuelve a lo mío; si lo pagó el otro, aquí sobra.
+    if (f && c.x === 'mio' && !PAGO.test(f[6])) { f[8] = 'Personal'; doc.conjunta.m[c.k] = { id: x.id, v: c.v, x: 'mio' }; } else { if (f) G.splice(n, 1); doc.conjunta.m[c.k] = { v: c.v, x: c.x }; }
+    return { texto: JSON.stringify(doc), hubo: !!f };
+  }
+  if (g.cat && g.cat !== SIN && !doc.hojas['Categorías'].some((y) => y[0] === g.cat)) { // una categoría que aquí no existe
+    const r = atenderApp(texto, { accion: 'crearCategoria', args: [g.cat, g.em || ''] });
+    if (r.texto !== null) { texto = r.texto; doc = JSON.parse(texto); }
+  }
+  if (f) {
+    const y = doc.hojas.Gastos.find((z) => z[7] === x.id);
+    y[1] = g.i; y[2] = g.c; y[8] = CJ;
+    if (g.cat) y[3] = g.cat;
+    doc.conjunta.m[c.k] = { id: x.id, v: c.v, e: comoEsta(y) };
+    return { texto: JSON.stringify(doc), hubo: true };
+  }
+  const cuerpo = { importe: g.i, comercio: g.c, cuenta: 'conjunta' };
+  if (g.t) cuerpo.tarjeta = g.t;
+  if (g.cat && g.cat !== SIN) cuerpo.categoria = g.cat;
+  if (g.de && g.de !== con.yo) cuerpo.nota = 'Pagó ' + g.de;
+  const r = atenderAtajo(texto, JSON.stringify(cuerpo), g.ms || c.v);
+  return r.texto === null ? { texto, hubo: false } : marcarNuevo(r.texto, c.k, c.v, G.length);
+}
 // La parte de ByCash que trabaja dentro de la pantalla: los cálculos de siempre (Codigo.gs, tal cual) y lo que se guarda en este iPhone
 // (caja.js). La página tiene prohibido conectarse a internet (Content-Security-Policy). Los pagos los trae sw.js.
 window.PUENTE = (function () {
   const url64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const suscrita = () => navigator.serviceWorker.ready.then((s) => (s.pushManager ? s.pushManager.getSubscription() : null));
+  /** Olvida lo que ya llegó de la pareja, para que se pueda volver a recibir. */
+  const olvidarLlegado = (c) => { c.delete('pareja-visto'); c.get('recibidas').onsuccess = (e) => { c.put((e.target.result || []).filter((x) => !/-p\d+$/.test(x)), 'recibidas'); }; };
   const atiende = {
     async inicio() { return { datos: await CAJA.leer('datos') }; },
     async buzon() { return { cartas: await CAJA.cartas() }; },
@@ -3323,6 +3427,7 @@ window.PUENTE = (function () {
         if ((ahora ? ahora.rev : 0) !== m.base) { sale({ cambiado: true, rev: ahora ? ahora.rev : 0, texto: ahora ? ahora.texto : null }); return; }
         c.put({ rev: m.base + 1, texto: m.texto }, 'datos');
         (m.borrar || []).forEach((n) => b.delete(n));
+        CAJA.apuntarPasar(c, m.pasar || []);
         sale({ ok: true, rev: m.base + 1 });
       };
     }),
@@ -3337,7 +3442,7 @@ window.PUENTE = (function () {
       const s = await navigator.serviceWorker.ready;
       const sub = (await s.pushManager.getSubscription()) || (await s.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: l.v }));
       const todo = { e: sub.endpoint, p: url64(sub.getKey('p256dh')), a: url64(sub.getKey('auth')), v: l.v, d: l.d };
-      if (l.e !== todo.e) { await CAJA.poner('llaves', todo); await CAJA.poner('conectado', 0); } // dirección nueva: hay que decírsela a Scriptable
+      if (l.e !== todo.e) { await CAJA.poner('llaves', todo); await CAJA.poner('conectado', 0); await CAJA.cambiar('pareja', (p) => (p && p.e ? { ...p, saluda: 1 } : p)); } // dirección nueva: hay que decírsela a Scriptable y a la pareja
       return todo;
     },
     /** avisos: el permiso está dado y la dirección es la misma que tiene Scriptable. conectado: Scriptable ya ha mandado algo por ella. */
@@ -3347,6 +3452,28 @@ window.PUENTE = (function () {
       return { avisos, conectado: avisos ? (await CAJA.leer('conectado')) || 0 : 0, malNombre: !!(await CAJA.leer('mal-nombre')), copia: (await CAJA.leer('copia')) || 0 };
     },
     copiada: () => CAJA.poner('copia', Date.now()),
+    /** El enlace con la pareja: ella, sus llaves y las tarjetas de los dos. «cambia» toca solo lo que lleve; «pon» lo sustituye. */
+    async pareja(m) {
+      if ('pon' in m) {
+        const antes = await CAJA.leer('pareja'), sigue = antes && m.pon && antes.j === m.pon.j; // la misma pareja, que se vuelve a enlazar: lo pendiente se conserva
+        await CAJA.con('readwrite', (c) => {
+          c.put(m.pon, 'pareja');
+          olvidarLlegado(c);
+          if (!sigue) for (const k of ['pareja-pasar', 'pareja-sale']) c.delete(k);
+          if (m.adios) c.put(m.adios, 'pareja-adios');
+        });
+        if (sigue) await CAJA.cambiar('pareja-sale', (s) => s && { ...s, hecho: 0 });
+      }
+      if (m.cambia) await CAJA.cambiar('pareja', (p) => p && { ...p, ...m.cambia });
+      if (m.otraVez) { // tras recuperar una copia: que el otro mande otra vez lo último
+        await CAJA.con('readwrite', olvidarLlegado);
+        await CAJA.cambiar('pareja', (p) => (p && p.e ? { ...p, pide: 1 } : p));
+      }
+      const sale = await CAJA.leer('pareja-sale');
+      return { con: await CAJA.leer('pareja'), quedan: ((await CAJA.leer('pareja-pasar')) || []).length + (sale ? sale.n - sale.hecho : 0) };
+    },
+    /** sw.js es quien manda: esta página no se conecta a nada. */
+    async correo() { const s = await navigator.serviceWorker.ready; if (s.active) s.active.postMessage('correo'); },
     async borrarTodo() { await CAJA.con('readwrite', (c, b) => { c.delete('datos'); c.delete('copia'); b.clear(); }); }
   };
   return {
@@ -3382,11 +3509,14 @@ window.BYCASH = (function () {
 
   /** Calcula y guarda. Si otra ventana guardó antes, se rehace sobre lo último. Nada se da por hecho hasta que está guardado. */
   async function hacer(calcular, borrar) {
+    const con = (await CAJA.leer('pareja')) || {};
     for (let i = 0; i < 3; i++) {
-      const h = calcular(texto);
+      const h = calcular(con.e && texto ? prepararConjunta(texto, con) : texto, con);
       if (h.texto === null) return h;
-      const g = await window.PUENTE.pedir('guardar', { base: rev, texto: h.texto, borrar: borrar || [] });
-      if (g.ok) { texto = h.texto; rev = g.rev; return h; }
+      let pasar = [];
+      if (con.e && (JSON.parse(h.texto).conjunta || {}).j === con.j) { const r = cambiosConjunta(h.texto, con, Date.now()); h.texto = r.texto; pasar = r.cambios; }
+      const g = await window.PUENTE.pedir('guardar', { base: rev, texto: h.texto, borrar: borrar || [], pasar });
+      if (g.ok) { texto = h.texto; rev = g.rev; if (pasar.length) window.dispatchEvent(new Event('bycash-pasar')); return h; }
       poner(g);
       if (texto === null) throw new Error('Error: tus datos ya no están en este iPhone');
     }
@@ -3397,23 +3527,30 @@ window.BYCASH = (function () {
   async function recoger() {
     const { cartas } = await window.PUENTE.pedir('buzon');
     if (!cartas.length) return { nuevos: 0, malos: [] };
-    const h = await hacer((t) => {
-      const vistos = JSON.parse(t).vistos || [], malos = [];
-      let nuevos = 0;
+    const h = await hacer((t, con) => {
+      const antes = JSON.parse(t), vistos = antes.vistos || [], malos = [];
+      let nuevos = 0, atajo = antes.atajo || 0;
       for (const c of cartas) {
         if (vistos.includes(c.nombre)) continue; // ya se apuntó y no dio tiempo a quitarlo del buzón
         let respuesta = 'Error';
+        if (c.cambio) { // algo que ha hecho el otro en la conjunta
+          if (con.e) try { const r = aplicarCambio(t, c.cambio, con); t = r.texto; if (r.hubo) nuevos++; } catch (e) { console.warn('conjunta', e); }
+          vistos.push(c.nombre);
+          continue;
+        }
         try {
-          const r = atenderAtajo(t, JSON.stringify(c.cuerpo), c.ms);
+          const r = atenderAtajo(t, JSON.stringify(c.cuerpo), c.ms), n = c.pasada && con.e ? JSON.parse(t).hojas.Gastos.length : 0;
           respuesta = r.respuesta;
-          if (r.texto !== null) t = r.texto;
+          if (r.texto !== null) t = n ? marcarNuevo(r.texto, c.nombre, c.ms, n).texto : r.texto; // sw.js ya se lo ha mandado al otro
         } catch (e) { respuesta = 'Error: ' + e.message; }
         const lleno = ['importe', 'comercio', 'aviso'].some((k) => String(c.cuerpo[k] === undefined ? '' : c.cuerpo[k]).trim());
         if (!/^Error/.test(respuesta)) nuevos++;
         else if (lleno) malos.push({ ms: c.ms, que: String(c.cuerpo.comercio || c.cuerpo.aviso || c.cuerpo.importe), motivo: respuesta.replace(/^Error:? ?/, '') });
+        atajo = Math.max(atajo, c.ms);
         vistos.push(c.nombre);
       }
       const doc = JSON.parse(t);
+      doc.atajo = atajo;
       doc.vistos = vistos.slice(-300);
       doc.sinLeer = (doc.sinLeer || []).concat(malos).slice(-20);
       return { texto: JSON.stringify(doc), nuevos, malos };
@@ -3430,12 +3567,18 @@ window.BYCASH = (function () {
         let doc;
         try { copia = await abrirCopia(copia); doc = JSON.parse(copia); deTexto(copia, { ms: Date.now() }); } catch (e) { doc = null; }
         if (!doc || !doc.hojas || !doc.hojas.Gastos) throw new Error('Error: ese archivo no es una copia de ByCash');
-        return hacer(() => ({ texto: copia }));
+        const r = await hacer(() => ({ texto: copia }));
+        await window.PUENTE.pedir('pareja', { otraVez: true });
+        return r;
       });
     },
     copia() { return texto; },
     copiaCorta() { return cerrarCopia(texto); },
     cuantos() { return texto ? JSON.parse(texto).hojas.Gastos.slice(1).filter((f) => f.some((v) => v !== '')).length : 0; },
+    /** Los gastos, del más nuevo al más viejo: { id, ms, importe, comercio, categoria, tarjeta, origen, nota, conjunta }. */
+    gastos() {
+      return (texto ? JSON.parse(texto).hojas.Gastos.slice(1) : []).filter((f) => f.some((v) => v !== '')).map((f) => ({ ms: Array.isArray(f[0]) ? f[0][0] : 0, importe: f[1], comercio: f[2], categoria: f[3], tarjeta: f[4], origen: f[5], nota: String(f[6] || ''), id: f[7], conjunta: f[8] === 'Conjunta' }));
+    },
     recoger() { return enFila(recoger); },
     hayCartas() { return window.PUENTE.pedir('buzon').then((r) => r.cartas.length > 0); },
     pedir(accion, args) {
@@ -3458,7 +3601,7 @@ window.BYCASH = (function () {
 (function () {
   'use strict';
   // Súbela en cada cambio, aquí y en version.json: si la de la web es otra, la app se recarga sola (ver buscarVersionNueva).
-  var VERSION = '2.1';
+  var VERSION = '2.2';
   var SIN = 'Sin categoría';
   var GUARDADA = 'gastos-conexion';
   var SIN_AVISO = 'gastos-sin-aviso-instalar';
@@ -4489,7 +4632,8 @@ window.BYCASH = (function () {
     var info = [];
     if (g.categoria !== SIN) info.push(g.categoria);
     info.push(soloHora ? hora(g.fecha) : cuando(g.fecha));
-    if (g.cuenta === CONJUNTA && (est.pestana === 'movs' || est.vista === 'todo')) info.push('👫 conjunta');
+    if (g.cuenta === CONJUNTA && (est.pestana === 'movs' || est.vista === 'todo')) info.push(/^Pagó /.test(g.nota || '') ? '👫 ' + g.nota.split(' · ')[0].replace('Pagó', 'pagó') : '👫 conjunta');
+    else if (g.cuenta === CONJUNTA && /^Pagó /.test(g.nota || '')) info.push(g.nota.split(' · ')[0].replace('Pagó', 'pagó'));
     medio.appendChild(el('span', 's', info.join(' · ')));
     fila.appendChild(medio);
     var der = el('span', 'der');
@@ -5489,6 +5633,200 @@ window.BYCASH = (function () {
     return getComputedStyle(document.documentElement).getPropertyValue('--guilloche').trim() || 'rgba(255,255,255,.2)';
   }
 
+  // ── La cuenta conjunta: dos ByCash enlazadas ──
+  // Cada una guarda lo suyo en su iPhone. Lo que cambia en la conjunta lo manda sw.js a la otra, cifrado (correo.js); esta página no se conecta a nada.
+  var pareja = { con: null, quedan: 0 }, parejaVista = '', SELLO_PAREJA = 'ByCashPareja1.', salida = 0;
+
+  function empaquetar(x) { return btoa(String.fromCharCode.apply(null, new TextEncoder().encode(JSON.stringify(x)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function desempaquetar(t) { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), function (x) { return x.charCodeAt(0); }))); }
+  function alAzar() { return empaquetar(Array.from(window.crypto.getRandomValues(new Uint8Array(16)))).slice(-22); }
+  function mismaTarjeta(a) { return function (b) { return norm(a).trim() === norm(b).trim(); }; }
+  function enlazada() { return !!(pareja.con && pareja.con.e); }
+  function laPareja(cambios) { return window.PUENTE.pedir('pareja', cambios || {}).then(function (r) { pareja = r; return r; }); }
+  function pasarCorreo() { clearTimeout(salida); window.PUENTE.pedir('correo').catch(function () { return null; }); }
+
+  /** Vuelve a mirar cómo está el enlace y, si ha cambiado, repinta lo que lo enseña. */
+  function mirarPareja() {
+    var antes = pareja.con && pareja.con.estado;
+    return laPareja().then(function () {
+      var ahora = JSON.stringify(pareja), abierta = $('hoja').classList.contains('abierta') && $('hoja-contenido').querySelector('.pareja');
+      if (ahora === parejaVista) return;
+      parejaVista = ahora;
+      if (antes === 'enlazando' && enlazada() && pareja.con.estado === 'enlazada') avisar('Ya compartes la conjunta con ' + pareja.con.n + '.');
+      if (est.datos && enlazada() && !est.datos.hayConjunta) cargar(true);
+      mirarAtajo();
+      if (abierta && !document.querySelector('.pareja .confirmar')) abrirPareja();
+    }).catch(function () { return null; });
+  }
+  // Lo que se cambia sale unos segundos después, por si se cambia algo más; o al momento, si se cierra la app.
+  window.addEventListener('bycash-pasar', function () { clearTimeout(salida); salida = setTimeout(pasarCorreo, 3000); });
+  document.addEventListener('visibilitychange', function () { if (enlazada()) pasarCorreo(); });
+
+  // ── Tarjetas ──
+  /** Las que han pagado algo en este iPhone, de la más usada a la que menos. */
+  function tarjetasVistas(desde) {
+    var veces = {}, nombre = {};
+    window.BYCASH.gastos().forEach(function (g) { if (g.tarjeta && g.origen === 'Apple Pay' && !/^Pagó /.test(g.nota) && g.ms >= (desde || 0)) { var k = norm(g.tarjeta).trim(); nombre[k] = g.tarjeta; veces[k] = (veces[k] || 0) + 1; } });
+    return Object.keys(veces).sort(function (a, b) { return veces[b] - veces[a]; }).map(function (k) { return nombre[k]; });
+  }
+  /** Una con la que se ha pagado desde el enlace y aún no se sabe de quién es. */
+  function tarjetaNueva() {
+    var c = pareja.con;
+    return enlazada() ? tarjetasVistas(c.desde).filter(function (t) { return !c.tarjetas.concat(c.mias || []).some(mismaTarjeta(t)); })[0] : '';
+  }
+  /** Desde ahora, esa tarjeta es de los dos (o no). Lo pagado con ella desde el enlace pasa también a la conjunta. */
+  function ponerTarjeta(t, deLosDos) {
+    var c = pareja.con, sin = function (l) { return (l || []).filter(function (x) { return !mismaTarjeta(t)(x); }); }, fila;
+    fila = laPareja({ cambia: { tarjetas: sin(c.tarjetas).concat(deLosDos ? [t] : []), mias: sin(c.mias).concat(deLosDos ? [] : [t]), preguntar: 0 } });
+    if (deLosDos) window.BYCASH.gastos().filter(function (g) { return mismaTarjeta(t)(g.tarjeta) && g.ms >= c.desde && !g.conjunta && !/^Pagó /.test(g.nota); })
+      .forEach(function (g) { fila = fila.then(function () { return llamar('cuenta', [g.id, CONJUNTA]); }); });
+    return fila.then(function () { parejaVista = JSON.stringify(pareja); cargar(true); mirarAtajo(); }).catch(function () { avisar('No se pudo guardar. Inténtalo otra vez.'); });
+  }
+  function preguntarTarjeta(t) {
+    abrirHoja(function (c) {
+      c.appendChild(el('h3', '', '¿Es la tarjeta de los dos?'));
+      c.appendChild(el('p', 'texto', 'Has pagado con «' + t + '». Si es la de la conjunta, lo que pagues con ella irá siempre ahí y le saldrá también a ' + pareja.con.n + '.'));
+      c.appendChild(boton('Sí, es la de los dos', 'principal', function () { ponerTarjeta(t, true).then(cerrarHoja); }));
+      c.appendChild(boton('No, es mía', 'secundario', function () { ponerTarjeta(t, false).then(cerrarHoja); }));
+    });
+  }
+  function hojaTarjetas(c, con) {
+    var todas = tarjetasVistas(), caja = el('div', 'opciones');
+    con.tarjetas.forEach(function (t) { if (!todas.some(mismaTarjeta(t))) todas.push(t); });
+    c.appendChild(el('label', 'campo', '¿Con qué tarjeta pagas lo de los dos?'));
+    todas.forEach(function (t) {
+      var si = con.tarjetas.some(mismaTarjeta(t)), b = boton(t, 'opcion' + (si ? ' elegida' : ''), function () {
+        si = !si;
+        b.classList.toggle('elegida', si);
+        b.setAttribute('aria-pressed', String(si));
+        ponerTarjeta(t, si);
+      });
+      b.setAttribute('aria-pressed', String(si));
+      caja.appendChild(b);
+    });
+    if (todas.length) c.appendChild(caja);
+    c.appendChild(el('p', 'ayuda', todas.length ? 'Lo que pagues con ella irá solo a la conjunta. Si no está aquí, ByCash te preguntará cuando pagues con ella.' : 'Cuando pagues con una, ByCash te preguntará si es la de los dos.'));
+  }
+
+  // ── La pantalla ──
+  function invitar() {
+    window.PUENTE.pedir('llaves').then(function (l) {
+      return navigator.share({ text: pareja.con.yo + ' quiere compartir la cuenta conjunta contigo en ByCash. Copia este mensaje entero, abre ByCash y toca ⋯ › Cuenta conjunta › Me han invitado.\n\n' + SELLO_PAREJA + empaquetar({ e: l.e, p: l.p, a: l.a, v: l.v, d: l.d, n: pareja.con.yo, j: pareja.con.j }) + '\n\n¿Aún no la tienes? ' + location.origin + location.pathname });
+    }).catch(function (e) { if (!cancelado(e)) avisar('No se pudo enviar. Inténtalo otra vez.'); });
+  }
+  /** Saca las llaves de un mensaje de invitación, aunque lleve más texto alrededor. */
+  function leerInvitacion(texto) {
+    var m = /ByCashPareja1\.([\w-]+)/.exec(String(texto || '')), l = null;
+    try { l = m && desempaquetar(m[1]); } catch (e) { l = null; }
+    return l && /^https:\/\//.test(l.e) && l.p && l.a && l.v && l.d && l.n && l.j ? { e: l.e, p: l.p, a: l.a, v: l.v, d: l.d, n: String(l.n).slice(0, 24), j: String(l.j).slice(0, 40) } : null;
+  }
+  function quitarPareja() {
+    return laPareja({ pon: null, adios: enlazada() ? pareja.con : null }).then(function () { parejaVista = JSON.stringify(pareja); pasarCorreo(); mirarAtajo(); cerrarHoja(); });
+  }
+  function abrirPareja() {
+    return Promise.all([window.PUENTE.pedir('conexion'), laPareja()]).then(function (r) {
+      parejaVista = JSON.stringify(pareja);
+      abrirHoja(function (c) {
+        var con = pareja.con, marca = el('div', 'pareja');
+        c.appendChild(marca);
+        if (!r[0].avisos) {
+          marca.appendChild(el('h3', '', 'Cuenta conjunta'));
+          marca.appendChild(el('p', 'texto', 'Primero activa los avisos: por ahí llega lo que haga tu pareja.'));
+          marca.appendChild(boton('Activarlos', 'principal', function () { guiar().catch(function () { avisar('No se pudo abrir.'); }); }));
+        } else if (!con) hojaEmpezar(marca);
+        else if (con.estado === 'invitada') hojaInvitada(marca);
+        else if (con.estado === 'perdida') hojaPerdida(marca, con);
+        else hojaEnlazada(marca, con);
+      });
+    }).catch(function () { avisar('No se pudo abrir.'); });
+  }
+  function hojaEmpezar(c) {
+    c.appendChild(el('h3', '', 'Cuenta conjunta'));
+    c.appendChild(el('p', 'texto', 'Enlaza tu ByCash con la de tu pareja. Los gastos de los dos os salen a ambos, y si uno cambia algo, al otro también.'));
+    var nombre = campoTexto(c, 'Tu nombre, para que sepa quién paga', false, 'Por ejemplo, Ana');
+    nombre.value = window.MEMORIA.getItem('nombre') || '';
+    nombre.maxLength = 24;
+    var conNombre = function (f) {
+      return function () {
+        var n = nombre.value.trim();
+        if (!n) { nombre.focus(); avisar('Escribe tu nombre'); return; }
+        window.MEMORIA.setItem('nombre', n);
+        f(n);
+      };
+    };
+    c.appendChild(boton('Invitar a mi pareja', 'principal', conNombre(function (n) {
+      laPareja({ pon: { estado: 'invitada', yo: n, j: alAzar(), tarjetas: [], mias: [] } }).then(function () { invitar(); return abrirPareja(); });
+    })));
+    c.appendChild(boton('Me han invitado', 'secundario', conNombre(hojaPegar)));
+    c.appendChild(el('p', 'ayuda', '🔒 Cada uno guarda sus gastos en su iPhone. Solo se comparten los de la conjunta, cifrados.'));
+  }
+  function hojaPegar(yo) {
+    abrirHoja(function (c) {
+      c.appendChild(el('h3', '', 'Pega la invitación'));
+      c.appendChild(el('p', 'texto', 'Copia entero el mensaje que te ha mandado y toca el botón.'));
+      var caja = el('textarea', 'entrada pegar'), error = el('p', 'error', '');
+      caja.rows = 3;
+      caja.placeholder = 'O mantén pulsado aquí y pégalo';
+      caja.setAttribute('aria-label', 'Mensaje de invitación');
+      error.setAttribute('role', 'alert');
+      var probar = function (t) {
+        var l = leerInvitacion(t);
+        if (!l) { error.textContent = 'Eso no es la invitación. Copia el mensaje entero, con las letras del final.'; return; }
+        window.PUENTE.pedir('llaves').then(function (mias) {
+          if (mias.e === l.e) { error.textContent = 'Esta invitación es tuya: se la tienes que mandar a tu pareja.'; return; }
+          hojaAceptar(l, yo);
+        }).catch(function (e) { decirError(error, e); });
+      };
+      c.appendChild(boton('Pegar', 'principal', function () { navigator.clipboard.readText().then(probar).catch(function () { caja.focus(); }); }));
+      c.appendChild(caja);
+      caja.addEventListener('input', function () { if (caja.value.trim()) probar(caja.value); });
+      c.appendChild(error);
+    });
+  }
+  function hojaAceptar(ella, yo) {
+    abrirHoja(function (c) {
+      c.appendChild(el('h3', '', 'Te invita ' + ella.n));
+      c.appendChild(el('p', 'texto', 'Desde ahora, los gastos de la conjunta os saldrán a los dos. Los tuyos siguen siendo solo tuyos.'));
+      c.appendChild(boton('Enlazarnos', 'principal', function () {
+        var antes = pareja.con || {}, con = { yo: yo, s: alAzar(), estado: 'enlazando', saluda: 1, desde: antes.j === ella.j && antes.desde || Date.now(), tarjetas: antes.tarjetas || [], mias: antes.mias || [], preguntar: 1 }, k;
+        for (k in ella) con[k] = ella[k];
+        laPareja({ pon: con }).then(function () { pasarCorreo(); cargar(true); return abrirPareja(); }).catch(function () { avisar('No se pudo guardar. Inténtalo otra vez.'); });
+      }));
+    });
+  }
+  function hojaInvitada(c) {
+    c.appendChild(el('h3', '', 'Invitación enviada'));
+    c.appendChild(el('p', 'texto', 'En cuanto la acepte te llegará un aviso y ya estará. No tienes que hacer nada más.'));
+    c.appendChild(boton('Enviarla otra vez', 'principal', invitar));
+    c.appendChild(boton('Me han invitado a mí', 'secundario', function () { hojaPegar(pareja.con.yo); }));
+    c.appendChild(boton('Quitar la invitación', 'alta-enlace', quitarPareja));
+  }
+  function hojaPerdida(c, con) {
+    c.appendChild(el('h3', '', 'La ByCash de ' + con.n + ' no contesta'));
+    c.appendChild(el('p', 'texto', 'Puede que haya cambiado de iPhone o que la haya borrado. Mándale otra invitación y le llegará lo que falte.'));
+    c.appendChild(boton('Invitar otra vez', 'principal', function () { laPareja({ cambia: { estado: 'invitada' } }).then(function () { invitar(); return abrirPareja(); }); }));
+    c.appendChild(boton('Quitar el enlace', 'alta-enlace', quitarPareja));
+  }
+  function hojaEnlazada(c, con) {
+    var linea = el('p', 'texto al-dia', con.estado === 'enlazando' ? 'Enlazando…' : pareja.quedan ? 'Pasándole ' + (pareja.quedan === 1 ? 'un cambio' : pareja.quedan + ' cambios') + '…' : 'Al día');
+    c.appendChild(el('h3', '', 'Conjunta con ' + con.n));
+    linea.classList.toggle('bien', con.estado === 'enlazada' && !pareja.quedan);
+    c.appendChild(linea);
+    if (con.estado === 'enlazando' || pareja.quedan) c.appendChild(el('p', 'ayuda', 'Si no hay internet, saldrá solo cuando vuelva.'));
+    hojaTarjetas(c, con);
+    c.appendChild(el('p', 'ayuda separada', 'Todo lo que pongas, cambies o borres en la conjunta le cambia también a ' + con.n + '. Un gasto fijo de los dos, ponlo solo uno.'));
+    botonConfirmar(c, 'boton-2 rojo quitar', 'Quitar el enlace', 'Toca otra vez para quitarlo', function () { return quitarPareja().then(function () { return 'Enlace quitado.'; }); }, 'No se pudo quitar.');
+  }
+  /** El aviso de Inicio, si hay algo que hacer: el texto y qué hace al tocarlo. */
+  function avisoPareja() {
+    var c = pareja.con, t;
+    if (!c || !c.e || c.estado === 'invitada') return null;
+    if (c.estado === 'perdida') return ['La ByCash de ' + c.n + ' no contesta', abrirPareja];
+    t = tarjetaNueva();
+    if (t) return ['¿«' + t + '» es la tarjeta de los dos?', function () { preguntarTarjeta(t); }];
+    return c.preguntar && !c.tarjetas.length && tarjetasVistas().length ? ['¿Con qué tarjeta pagas lo de los dos?', function () { laPareja({ cambia: { preguntar: 0 } }).then(abrirPareja); }] : null;
+  }
+
   // ── Alta: de verla en Safari a que los pagos entren solos ──
   // Primero, a la pantalla de inicio: desde ahí se abre entera, como una app. Lo demás se hace ya dentro, una sola cosa por pantalla.
   // No hay cuentas: los datos nacen y se quedan en este iPhone. Scriptable solo recibe el pago del atajo y se lo pasa a ByCash.
@@ -5761,7 +6099,7 @@ window.BYCASH = (function () {
 
   /** Los avisos de Inicio: falta poner el atajo, se han desconectado los pagos o hace mucho que no se guarda una copia. */
   function mirarAtajo() {
-    var b = $('falta-atajo'), k = $('falta-copia');
+    var b = $('falta-atajo'), k = $('falta-copia'), j = $('falta-pareja');
     b.onclick = function () { desdeAviso = true; guiar().catch(function () { avisar('No se pudo abrir.'); }); };
     Promise.all([window.PUENTE.pedir('conexion'), llamar('estado')]).then(function (r) {
       var puesto = r[1] && r[1].atajo;
@@ -5771,7 +6109,10 @@ window.BYCASH = (function () {
       var dias = +window.MEMORIA.getItem('cada') || 30, dia = function (ms) { var d = new Date(ms); return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5); };
       k.querySelector('.txt').textContent = r[0].copia ? 'Toca aquí para guardar tu copia' : 'Guarda tu primera copia';
       k.onclick = r[0].conectado ? copiaNube : guardarCopia;
-      k.hidden = !b.hidden || !window.BYCASH.cuantos() || dia(Date.now()) - dia(r[0].copia) < dias;
+      var cosa = b.hidden && avisoPareja();
+      j.hidden = !cosa;
+      if (cosa) { j.querySelector('.txt').textContent = cosa[0]; j.onclick = cosa[1]; }
+      k.hidden = !b.hidden || !!cosa || !window.BYCASH.cuantos() || dia(Date.now()) - dia(r[0].copia) < dias;
     }).catch(function () { return null; });
   }
 
@@ -5796,17 +6137,21 @@ window.BYCASH = (function () {
     cargar();
     desdeAviso = false;
     mirarAtajo();
+    mirarPareja().then(function () { if (pareja.quedan) pasarCorreo(); }); // lo que no salió la última vez
     decirNueva();
     mirarNueva();
     // Un pago con la app abierta (o al volver a ella) sale enseguida, sin tener que actualizar: sw.js avisa y, por si acaso, se mira cada poco.
-    vigia = setInterval(function () { if (!document.hidden) traer(); }, 4000);
+    vigia = setInterval(function () { if (!document.hidden) { traer(); mirarPareja(); } }, 4000);
   }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function () { traer(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function () { traer(); if (!$('app').hidden) mirarPareja(); });
   /** Antes de enseñar un mes, entran los pagos que esperaban. Si alguno llegó sin importe, se dice: no se pierde en silencio. */
   function datosConBuzon(mes) {
     return window.BYCASH.recoger().then(function (r) {
       if (r.malos.length) avisarConBoton('Un pago de «' + r.malos[0].que.slice(0, 40) + '» llegó sin poder leerse.', 'Apuntar', function () { abrirApuntar(''); }, 9000);
-      return llamar('datos', [mes]);
+      return Promise.all([llamar('datos', [mes]), laPareja()]);
+    }).then(function (r) {
+      if (enlazada()) r[0].hayConjunta = true; // desde que se enlazan, aunque aún no haya ningún gasto en ella
+      return r[0];
     });
   }
 
@@ -5964,6 +6309,7 @@ window.BYCASH = (function () {
   }
   function opcionesIphone(caja) {
     [['enlace', 'Que los pagos entren solos', 'Ponerlo o comprobar que funciona', function () { guiar().catch(function () { avisar('No se pudo abrir.'); }); }],
+      ['pareja', 'Cuenta conjunta', enlazada() ? 'Enlazada con ' + pareja.con.n : 'Compártela con tu pareja', abrirPareja],
       ['repetir', 'Copias de seguridad', 'Guardar, recuperar y cada cuánto', abrirCopias],
       ['hoja', 'Guardar en una hoja de cálculo', 'Para abrirla con Excel o Numbers', guardarCsv],
       ['repetir', 'Buscar versión nueva', 'Se actualiza sola; aquí, si tienes prisa', buscarNueva],
@@ -6120,7 +6466,7 @@ window.BYCASH = (function () {
   $('ver-todo').onclick = function () { verMovimientos(null); };
   $('anterior').onclick = function () { irAMes(moverMes(est.mes, -1)); };
   $('siguiente').onclick = function () { if (est.mes < mesDeHoy()) irAMes(moverMes(est.mes, 1)); };
-  $('recargar').onclick = function () { buscarVersionNueva(); cargar(); };
+  $('recargar').onclick = function () { pasarCorreo(); cargar(); };
   $('mas').onclick = abrirMas;
   $('apuntar').onclick = function () { abrirApuntar(''); };
   $('colores').onclick = abrirColores;
