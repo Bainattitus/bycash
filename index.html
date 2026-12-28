@@ -3761,7 +3761,7 @@ window.BYCASH = (function () {
 (function () {
   'use strict';
   // Súbela en cada cambio, aquí y en version.json: si la de la web es otra, la app se recarga sola (ver buscarVersionNueva).
-  var VERSION = '2.3';
+  var VERSION = '2.4';
   var SIN = 'Sin categoría';
   var GUARDADA = 'gastos-conexion';
   var SIN_AVISO = 'gastos-sin-aviso-instalar';
@@ -6331,7 +6331,12 @@ window.BYCASH = (function () {
     }).catch(function (e) { mostrarConectar(String(e.message || e).replace(/^Error: /, '')); });
   }
   function enPantallaDeInicio() { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches; }
-  function traer() { window.BYCASH.hayCartas().then(function (hay) { if (hay && !$('app').hidden) { cargar(true); setTimeout(mirarAtajo, 1200); } }).catch(function () { return null; }); }
+  function traer() {
+    window.BYCASH.hayCartas().then(function (hay) {
+      if ($('app').hidden) return;
+      if (hay) { cargar(true); setTimeout(mirarAtajo, 1200); } else if (!$('falta-copia').hidden || !$('falta-atajo').hidden) mirarAtajo(); // lo que pide el aviso puede estar ya hecho en Scriptable: que se vaya solo
+    }).catch(function () { return null; });
+  }
   function entrar() {
     clearInterval(espera);
     clearInterval(vigia);
@@ -6389,9 +6394,9 @@ window.BYCASH = (function () {
     llamar('exportar').then(function (csv) { return sacar('Mis gastos ' + hoyTexto() + '.csv', '\ufeff' + csv, 'text/csv'); })
       .catch(function (e) { if (!cancelado(e)) avisar('No se pudo guardar. Inténtalo otra vez.'); });
   }
-  /** La copia, a iCloud: la app no puede escribir ahí, pero Scriptable sí. Se la pasa, la guarda y avisa. */
+  /** La copia, a iCloud: la app no puede escribir ahí, pero Scriptable sí. Se la pasa, la guarda y avisa. «letras»: para que note si le llega cortada. */
   function copiaNube() {
-    window.BYCASH.copiaCorta().then(function (t) { abrirFuera('scriptable:///run/ByCash?copia=' + t); }).catch(function () { avisar('No se pudo preparar la copia.'); });
+    window.BYCASH.copiaCorta().then(function (t) { abrirFuera('scriptable:///run/ByCash?letras=' + t.length + '&copia=' + t); }).catch(function () { avisar('No se pudo preparar la copia.'); });
   }
   function guardarCopia() {
     sacar('ByCash copia ' + hoyTexto() + '.json', window.BYCASH.copia(), 'application/json').then(function () { return window.PUENTE.pedir('copiada'); }).then(function () {
@@ -6491,7 +6496,7 @@ window.BYCASH = (function () {
     var habia = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', function () { if (habia) { nuevaLista = true; estrenar(); } habia = true; });
     document.addEventListener('pointerdown', function () { tocada = true; }, true);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) return; tocada = false; setTimeout(abrirTocado, 400); estrenar(); mirarNueva(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) return; tocada = false; traer(); setTimeout(abrirTocado, 400); estrenar(); mirarNueva(); });
   }
   function decirNueva() {
     var antes = window.MEMORIA.getItem('version');

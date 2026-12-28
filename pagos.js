@@ -3,7 +3,7 @@
 // Si no hay cobertura, el pago espera aquí y sale con el siguiente. En tu iCloud quedan los pagos y las copias que pide la app.
 // Lo descarga y lo pone en marcha el código que se pega en Scriptable (instalador.js), que le da las «llaves» de tu app.
 const WEB = 'https://bainattitus.github.io/bycash/';
-const VERSION = '2.3';
+const VERSION = '2.4';
 // Solo en las pruebas: dirección a la que se cuenta por qué paso va y qué error sale. Nunca lleva gastos. En lo publicado va vacía.
 const DIAGNOSTICO = '';
 async function paso(t) {
@@ -267,6 +267,7 @@ if (config.runsWithSiri || (recado !== null && recado !== undefined && recado !=
 } else {
   try {
     if (pide.copia) {
+      if (pide.letras && Number(pide.letras) !== pide.copia.length) throw new Error('La copia ha llegado cortada y no se ha guardado. En ByCash, entra en Copias de seguridad y toca «Guardar en otro sitio».');
       guardarCopia(pide.copia);
       await enviar({ copia: Date.now() });
     } else {
