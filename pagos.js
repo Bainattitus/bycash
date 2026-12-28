@@ -3,7 +3,7 @@
 // Si no hay cobertura, el pago espera aquí y sale con el siguiente. En tu iCloud quedan los pagos y las copias que pide la app.
 // Lo descarga y lo pone en marcha el código que se pega en Scriptable (instalador.js), que le da las «llaves» de tu app.
 const WEB = 'https://bainattitus.github.io/bycash/';
-const VERSION = '2.2';
+const VERSION = '2.3';
 // Solo en las pruebas: dirección a la que se cuenta por qué paso va y qué error sale. Nunca lleva gastos. En lo publicado va vacía.
 const DIAGNOSTICO = '';
 async function paso(t) {

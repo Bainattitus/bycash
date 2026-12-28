@@ -760,6 +760,29 @@ h2 small { font-family: var(--f-texto); font-size: 13px; font-weight: 500; color
 .hoja .al-dia::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
 .hoja .al-dia.bien::before { background: #34c759; }
 .hoja .separada { margin-top: 18px; }
+
+/* ── De quién es la tarjeta ── */
+.tique .de-quien { min-height: 44px; margin: -11px -13px -11px 0; padding: 0 15px 0 13px; border-radius: 14px; font: inherit; font-weight: 600; color: inherit; display: flex; align-items: center; gap: 7px; }
+.tique .de-quien::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); opacity: .5; }
+.tique .de-quien.falta { color: var(--accent-texto); }
+@media (max-width: 350px) { .tique dd .plastico { display: none; } } /* que el nombre de la tarjeta no se parta */
+.cual { display: flex; align-items: center; gap: 15px; margin: 14px 0 16px; }
+.cual .plastico { width: 108px; height: 68px; border-radius: 11px; padding: 10px 11px 8px; }
+.cual .plastico .chip-oro { width: 19px; height: 14px; border-radius: 3px; }
+.cual .plastico span { font-size: 11.5px; }
+.cual div { min-width: 0; }
+.cual b { display: block; font-size: 17px; word-break: break-word; }
+.cual div > span { display: block; font-size: 14px; line-height: 1.35; color: var(--muted); margin-top: 2px; }
+.hoja .texto + .texto { margin-top: 8px; }
+.suyas { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; } /* sin el minmax, un nombre largo la saca de la pantalla */
+.suya { display: flex; align-items: center; gap: 13px; width: 100%; min-height: 62px; padding: 10px 14px; border-radius: 16px; background: var(--track); }
+.suya b, .suya small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suya b { font-weight: 650; }
+.suya small { font-size: 13px; color: var(--muted); margin-top: 1px; }
+.suya > i { flex: none; width: 26px; height: 26px; border-radius: 50%; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--muted) 55%, transparent); }
+.suya[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.suya[aria-pressed="true"] > i { box-shadow: none; background: var(--accent) center / 15px no-repeat; display: grid; place-items: center; }
+.suya[aria-pressed="true"] > i::after { content: ""; width: 6px; height: 11px; margin-top: -3px; border: solid var(--accent-ink); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
 /* Bricolage Grotesque y DM Mono, con licencia libre (SIL OFL). */
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -3332,11 +3355,27 @@ const CAJA = (function () {
   return todo;
 })();
 
+// ── De quién es cada tarjeta ──
+// Se guarda con los gastos, así que vale también sin una pareja enlazada: tarjetas = { dos: [nombres], mias: [nombres] }. El nombre cuenta tal
+// cual lo da la Cartera, con sus mayúsculas: dos del mismo banco pueden llamarse «BANCO VISA» y «Banco Visa».
+const CJ = 'Conjunta', SIN = 'Sin categoría', PAGO = /^Pagó (.+?)(?: · |$)/;
+const nombreTarjeta = (t) => String(t === undefined || t === null ? '' : t).normalize('NFC').replace(/\s+/g, ' ').trim();
+const tieneTarjeta = (lista, t) => { const n = nombreTarjeta(t); return !!n && lista.some((x) => nombreTarjeta(x) === n); };
+/** Hasta la 2.2 iban con el enlace de la pareja («con»). */
+const tarjetasDe = (doc, con) => (doc && doc.tarjetas) || { dos: (con && con.tarjetas) || [], mias: (con && con.mias) || [] };
+/** Un pago que manda el atajo, hecho con la de los dos. */
+const esDeLosDos = (dos, c) => !!(c.tarjeta && !c.cuenta && String(c.importe === undefined ? '' : c.importe).trim() && tieneTarjeta(dos, c.tarjeta));
+/** Con qué tarjeta se pagó algo en este iPhone. Vacío si no entró con la Cartera o si lo pagó el otro. */
+const tarjetaDelGasto = (f) => (f[5] === 'Apple Pay' && !PAGO.test(f[6]) ? nombreTarjeta(f[4]) : '');
+
 // ── La cuenta conjunta, por dentro ──
 // Cada gasto de los dos lleva una clave común («k») y la hora de su último cambio («v»). Tras cada guardado se compara con lo último que se
 // compartió y sale lo que ha cambiado; al llegar algo del otro, gana lo más nuevo. En los datos: conjunta = { j, fuera, m: { k: { id, v, e } } }.
-const CJ = 'Conjunta', PAGO = /^Pagó (.+?)(?: · |$)/;
 const comoEsta = (f) => JSON.stringify([f[1], f[2], f[3]]);
+/** El instante de un gasto. */
+const horaDe = (f) => (Array.isArray(f[0]) ? f[0][0] : 0);
+/** Lo que el banco avisa que ha pagado el otro. No se le manda: lo hace su ByCash y, al llegar, se juntan (ponerClave). */
+const avisoDelOtro = (f) => PAGO.test(f[6]) && !/^(Apple Pay|Manual|Fijo|Bizum)$/.test(f[5]);
 /** Al enlazarse empieza de cero: los gastos que ya estaban en la conjunta se quedan donde están. */
 function prepararConjunta(texto, con) {
   const doc = JSON.parse(texto);
@@ -3348,7 +3387,7 @@ const porId = (doc) => new Map(doc.hojas.Gastos.slice(1).filter((f) => f[7]).map
 /** Cómo viaja un gasto: cuándo, importe, comercio, categoría con su emoji, tarjeta y quién lo pagó. */
 function sobreGasto(doc, con) {
   const emojis = new Map((doc.hojas['Categorías'] || []).map((f) => [f[0], f[2]]));
-  return (f) => ({ ms: Array.isArray(f[0]) ? f[0][0] : 0, i: f[1], c: f[2], cat: f[3], em: emojis.get(f[3]) || '', t: f[4], de: (PAGO.exec(f[6]) || [0, con.yo])[1] });
+  return (f) => ({ ms: horaDe(f), i: f[1], c: f[2], cat: f[3], em: emojis.get(f[3]) || '', t: f[4], de: (PAGO.exec(f[6]) || [0, con.yo])[1] });
 }
 /** Todo lo compartido, tal como está ahora: para un iPhone nuevo o uno que ha recuperado una copia. Los borrados, también. */
 function todoLoCompartido(texto, con) {
@@ -3368,25 +3407,43 @@ function cambiosConjunta(texto, con, ahora) {
     if (!f) { m[k] = { v, x: 'borrado' }; cambios.push({ k, v, x: 'borrado', g: { i, c } }); } else if (f[8] !== CJ) { m[k] = { id: x.id, v, x: 'mio' }; cambios.push({ k, v, x: 'mio', g: { i, c } }); } else if (comoEsta(f) !== x.e) { m[k] = { id: x.id, v, e: comoEsta(f) }; cambios.push({ k, v, g: gasto(f) }); }
   }
   for (const [id, f] of filas) {
-    if (f[8] !== CJ || clave.has(id) || fuera.includes(id)) continue;
+    if (f[8] !== CJ || clave.has(id) || fuera.includes(id) || avisoDelOtro(f)) continue;
     const k = ahora + '-' + String(id).replace(/\W/g, '').slice(0, 10);
     m[k] = { id, v: ahora, e: comoEsta(f) };
     cambios.push({ k, v: ahora, a: 1, g: gasto(f) });
   }
   return { texto: JSON.stringify(doc), cambios };
 }
-/** Apunta la clave de un gasto recién metido, que siempre entra el primero. «antes»: cuántos había. */
-function marcarNuevo(texto, k, v, antes) {
-  const doc = JSON.parse(texto), g = doc.hojas.Gastos;
-  if (g.length > antes) doc.conjunta.m[k] = { id: g[1][7], v, e: comoEsta(g[1]) };
-  return { texto: JSON.stringify(doc), hubo: g.length > antes };
+/**
+ * Le pone su clave al gasto que acaba de entrar; «r» es lo que ha contestado atenderAtajo. Es el primero de la lista o, si un aviso del banco lo
+ * trajo antes, aquel al que se le ha completado la nota. Si ese ya se había compartido con otra clave, la vieja se retira: el otro lo tendría dos veces.
+ */
+function ponerClave(antes, r, k, v) {
+  const doc = JSON.parse(r.texto), G = doc.hojas.Gastos, m = doc.conjunta.m, nuevo = /^Apuntado/.test(r.respuesta);
+  const notas = nuevo ? null : new Map(JSON.parse(antes).hojas.Gastos.slice(1).map((f) => [f[7], f[6]]));
+  const f = nuevo ? G[1] : G.find((y, i) => i && notas.has(y[7]) && notas.get(y[7]) !== y[6]);
+  if (!f) return { texto: r.texto, hubo: false };
+  for (const x of Object.values(m)) if (x.id === f[7]) x.id = '';
+  f[8] = CJ;
+  m[k] = { id: f[7], v, e: comoEsta(f) };
+  return { texto: JSON.stringify(doc), hubo: true };
+}
+/** Un pago de antes de enlazarse que llega tarde: es de los dos, pero no se manda. */
+function dejarFuera(r) {
+  const doc = JSON.parse(r.texto);
+  if (/^Apuntado/.test(r.respuesta)) doc.conjunta.fuera.push(doc.hojas.Gastos[1][7]);
+  return JSON.stringify(doc);
 }
 /** Pone aquí un cambio hecho por el otro. */
 function aplicarCambio(texto, c, con) {
   let doc = JSON.parse(texto);
-  const x = doc.conjunta.m[c.k];
+  const x = doc.conjunta.m[c.k], g = c.g || {}, G = doc.hojas.Gastos;
   if (x && x.v >= c.v) return { texto, hubo: false };
-  const G = doc.hojas.Gastos, n = x && x.id ? G.findIndex((f, i) => i && f[7] === x.id) : -1, f = n > 0 ? G[n] : null, g = c.g || {}, SIN = 'Sin categoría';
+  // Sin clave aquí, puede que ya esté. Un pago de este iPhone que el otro devuelve tiene la misma hora, hasta la milésima; en un historial traído
+  // de fuera (doc.desde), casi la misma.
+  const conClave = new Set(Object.values(doc.conjunta.m).map((y) => y.id)), viejo = doc.desde && g.ms <= doc.desde;
+  const yaEsta = (f) => !c.x && !conClave.has(f[7]) && ((g.t && f[5] === 'Apple Pay' && horaDe(f) === g.ms) || (viejo && f[8] === CJ && f[1] === g.i && Math.abs(horaDe(f) - g.ms) < 6e5));
+  const n = G.findIndex((f, i) => i && (x ? x.id && f[7] === x.id : yaEsta(f))), f = n > 0 ? G[n] : null;
   if (c.x) {
     // Si dice que era cosa suya o mía y lo pagué yo, vuelve a lo mío; si lo pagó el otro, aquí sobra.
     if (f && c.x === 'mio' && !PAGO.test(f[6])) { f[8] = 'Personal'; doc.conjunta.m[c.k] = { id: x.id, v: c.v, x: 'mio' }; } else { if (f) G.splice(n, 1); doc.conjunta.m[c.k] = { v: c.v, x: c.x }; }
@@ -3397,10 +3454,11 @@ function aplicarCambio(texto, c, con) {
     if (r.texto !== null) { texto = r.texto; doc = JSON.parse(texto); }
   }
   if (f) {
-    const y = doc.hojas.Gastos.find((z) => z[7] === x.id);
-    y[1] = g.i; y[2] = g.c; y[8] = CJ;
+    const y = doc.hojas.Gastos.find((z) => z[7] === f[7]);
+    if (typeof g.i === 'number') y[1] = g.i;
+    y[2] = g.c; y[8] = CJ;
     if (g.cat) y[3] = g.cat;
-    doc.conjunta.m[c.k] = { id: x.id, v: c.v, e: comoEsta(y) };
+    doc.conjunta.m[c.k] = { id: f[7], v: c.v, e: comoEsta(y) };
     return { texto: JSON.stringify(doc), hubo: true };
   }
   const cuerpo = { importe: g.i, comercio: g.c, cuenta: 'conjunta' };
@@ -3408,7 +3466,51 @@ function aplicarCambio(texto, c, con) {
   if (g.cat && g.cat !== SIN) cuerpo.categoria = g.cat;
   if (g.de && g.de !== con.yo) cuerpo.nota = 'Pagó ' + g.de;
   const r = atenderAtajo(texto, JSON.stringify(cuerpo), g.ms || c.v);
-  return r.texto === null ? { texto, hubo: false } : marcarNuevo(r.texto, c.k, c.v, G.length);
+  return r.texto === null ? { texto, hubo: false } : ponerClave(texto, r, c.k, c.v);
+}
+
+// ── Recuperar una copia ──
+/** Las horas exactas de lo que entró solo. La de un pago es también el principio del nombre de su carta: por ahí se sabe si ya está. */
+const horasDe = (doc) => new Set([...doc.hojas.Gastos.slice(1).filter((f) => !/^(Manual|Fijo)$/.test(f[5])), ...(doc.hojas.Ingresos || []).slice(1).filter((f) => f[6] !== 'Manual')].map(horaDe));
+/** La categoría que le toca a un comercio según lo aprendido en esos datos. */
+function categoriaSegun(texto, comercio) {
+  const r = atenderAtajo(texto, JSON.stringify({ importe: 0.01, comercio, tarjeta: '-' }));
+  return /^Apuntado/.test(r.respuesta) ? JSON.parse(r.texto).hojas.Gastos[1][3] : SIN;
+}
+/**
+ * La copia, más los pagos que llegaron solos a este iPhone después de hacerla, que no están en ningún otro sitio. Lo demás, como en la copia.
+ * «desde»: hasta cuándo sabe un historial traído de fuera; lo de antes ya está en él. Devuelve cuántos siguen y hasta cuándo sabe la copia.
+ */
+function juntarCopia(copia, ahora, con) {
+  let doc = JSON.parse(con.e ? prepararConjunta(copia, con) : copia);
+  const a = ahora ? JSON.parse(ahora) : null, aqui = tarjetasDe(a || doc, con), alli = tarjetasDe(doc), hasta = Math.max(doc.creada || 0, doc.atajo || 0, doc.desde || 0);
+  const nuevas = (l) => l.filter((t) => !tieneTarjeta(aqui.dos.concat(aqui.mias), t)), dos = nuevas(alli.dos); // lo que se haya dicho en este iPhone es más nuevo
+  const tarjetas = { dos: aqui.dos.concat(dos), mias: aqui.mias.concat(nuevas(alli.mias)) };
+  if (!a) { doc.tarjetas = tarjetas; return { texto: JSON.stringify(doc), siguen: 0, hasta }; }
+  const ya = new Set(doc.vistos || []), horas = horasDe(doc), hora = (n) => parseInt(n, 10);
+  const nombres = (a.vistos || []).filter((n) => !/-p\d+$/.test(n) && !ya.has(n) && hora(n) > (doc.desde || 0)), son = new Set(nombres.map(hora).filter((ms) => !horas.has(ms)));
+  const siguen = a.hojas.Gastos.slice(1).filter((f) => son.has(horaDe(f))), entran = (a.hojas.Ingresos || []).slice(1).filter((f) => son.has(horaDe(f)));
+  for (const f of siguen) {
+    if (f[3] === SIN) f[3] = categoriaSegun(copia, f[2]);
+    else if (!doc.hojas['Categorías'].some((y) => y[0] === f[3])) { // una creada después
+      const c = a.hojas['Categorías'].find((y) => y[0] === f[3]), r = atenderApp(JSON.stringify(doc), { accion: 'crearCategoria', args: [f[3], (c && c[2]) || ''] });
+      if (r.texto !== null) doc = JSON.parse(r.texto);
+    }
+    if (tieneTarjeta(dos, tarjetaDelGasto(f))) f[8] = CJ;
+  }
+  doc.hojas.Gastos.splice(1, 0, ...siguen);
+  doc.hojas.Ingresos.splice(1, 0, ...entran);
+  if (con.e) {
+    const c = a.conjunta && a.conjunta.j === con.j ? a.conjunta : { fuera: [], m: {} }, ids = new Set(siguen.map((f) => f[7]));
+    for (const k of Object.keys(c.m)) if (ids.has(c.m[k].id) && !doc.conjunta.m[k]) doc.conjunta.m[k] = c.m[k];
+    doc.conjunta.fuera.push(...siguen.filter((f) => c.fuera.includes(f[7]) || horaDe(f) < con.desde).map((f) => f[7]));
+  }
+  doc.tarjetas = tarjetas;
+  doc.vistos = (doc.vistos || []).concat(nombres).slice(-300);
+  doc.sinLeer = (doc.sinLeer || []).concat((a.sinLeer || []).filter((x) => son.has(x.ms))).slice(-20);
+  doc.atajo = Math.max(doc.atajo || 0, a.atajo || 0);
+  doc.alta = doc.alta || a.alta;
+  return { texto: JSON.stringify(doc), siguen: siguen.length + entran.length, hasta };
 }
 // La parte de ByCash que trabaja dentro de la pantalla: los cálculos de siempre (Codigo.gs, tal cual) y lo que se guarda en este iPhone
 // (caja.js). La página tiene prohibido conectarse a internet (Content-Security-Policy). Los pagos los trae sw.js.
@@ -3452,7 +3554,20 @@ window.PUENTE = (function () {
       return { avisos, conectado: avisos ? (await CAJA.leer('conectado')) || 0 : 0, malNombre: !!(await CAJA.leer('mal-nombre')), copia: (await CAJA.leer('copia')) || 0 };
     },
     copiada: () => CAJA.poner('copia', Date.now()),
-    /** El enlace con la pareja: ella, sus llaves y las tarjetas de los dos. «cambia» toca solo lo que lleve; «pon» lo sustituye. */
+    /** La hora del pago cuyo aviso se acaba de tocar (sw.js). Se dice una sola vez, y solo si ha sido ahora. */
+    async tocado() { const x = await CAJA.leer('tocado'); if (x) await CAJA.poner('tocado', null); return x && Date.now() - x.a < 30000 ? x.ms : 0; },
+    /** Tras recuperar una copia: los pagos posteriores que ya no están aquí se olvidan, para poder traerlos otra vez. Devuelve cuántos. */
+    olvidar: ({ vistos, hasta }) => CAJA.con('readwrite', (c, b, sale) => {
+      b.getAllKeys().onsuccess = (e) => {
+        const estan = new Set(vistos.concat(e.target.result));
+        c.get('recibidas').onsuccess = (r) => {
+          const son = r.target.result || [], faltan = son.filter((n) => !/-p\d+$/.test(n) && parseInt(n, 10) > hasta && !estan.has(n));
+          if (faltan.length) c.put(son.filter((n) => !faltan.includes(n)), 'recibidas');
+          sale(faltan.length);
+        };
+      };
+    }),
+    /** El enlace con la pareja: ella y sus llaves. «cambia» toca solo lo que lleve; «pon» lo sustituye. */
     async pareja(m) {
       if ('pon' in m) {
         const antes = await CAJA.leer('pareja'), sigue = antes && m.pon && antes.j === m.pon.j; // la misma pareja, que se vuelve a enlazar: lo pendiente se conserva
@@ -3503,7 +3618,7 @@ async function abrirCopia(t) {
 
 // ── Los datos, abiertos mientras la app está en pantalla ──
 window.BYCASH = (function () {
-  let texto = null, rev = 0, fila = Promise.resolve();
+  let texto = null, rev = 0, fila = Promise.resolve(), contadas = {};
   const enFila = (f) => { const r = fila.then(f); fila = r.catch(() => null); return r; };
   const poner = (d) => { texto = d ? d.texto : null; rev = d ? d.rev : 0; };
 
@@ -3528,7 +3643,7 @@ window.BYCASH = (function () {
     const { cartas } = await window.PUENTE.pedir('buzon');
     if (!cartas.length) return { nuevos: 0, malos: [] };
     const h = await hacer((t, con) => {
-      const antes = JSON.parse(t), vistos = antes.vistos || [], malos = [];
+      const antes = JSON.parse(t), vistos = antes.vistos || [], malos = [], { dos } = tarjetasDe(antes, con), horas = horasDe(antes);
       let nuevos = 0, atajo = antes.atajo || 0;
       for (const c of cartas) {
         if (vistos.includes(c.nombre)) continue; // ya se apuntó y no dio tiempo a quitarlo del buzón
@@ -3538,16 +3653,19 @@ window.BYCASH = (function () {
           vistos.push(c.nombre);
           continue;
         }
+        atajo = Math.max(atajo, c.ms);
+        vistos.push(c.nombre);
+        if (c.ms <= (antes.desde || 0) || horas.has(c.ms)) continue; // ya venía en el historial o en la copia que se recuperó
+        const cuerpo = esDeLosDos(dos, c.cuerpo) ? { ...c.cuerpo, cuenta: 'conjunta' } : c.cuerpo;
         try {
-          const r = atenderAtajo(t, JSON.stringify(c.cuerpo), c.ms), n = c.pasada && con.e ? JSON.parse(t).hojas.Gastos.length : 0;
+          const r = atenderAtajo(t, JSON.stringify(cuerpo), c.ms);
           respuesta = r.respuesta;
-          if (r.texto !== null) t = n ? marcarNuevo(r.texto, c.nombre, c.ms, n).texto : r.texto; // sw.js ya se lo ha mandado al otro
+          // «pasada»: sw.js ya se lo ha mandado al otro. Los demás de la conjunta salen al guardar, menos los de antes de enlazarse.
+          if (r.texto !== null) t = !con.e || !cuerpo.cuenta ? r.texto : c.pasada ? ponerClave(t, r, c.nombre, c.ms).texto : c.ms < con.desde ? dejarFuera(r) : r.texto;
         } catch (e) { respuesta = 'Error: ' + e.message; }
         const lleno = ['importe', 'comercio', 'aviso'].some((k) => String(c.cuerpo[k] === undefined ? '' : c.cuerpo[k]).trim());
         if (!/^Error/.test(respuesta)) nuevos++;
         else if (lleno) malos.push({ ms: c.ms, que: String(c.cuerpo.comercio || c.cuerpo.aviso || c.cuerpo.importe), motivo: respuesta.replace(/^Error:? ?/, '') });
-        atajo = Math.max(atajo, c.ms);
-        vistos.push(c.nombre);
       }
       const doc = JSON.parse(t);
       doc.atajo = atajo;
@@ -3558,18 +3676,30 @@ window.BYCASH = (function () {
     return { nuevos: h.nuevos, malos: h.malos };
   }
 
+  /** Hasta la 2.2, de quién es cada tarjeta iba con el enlace de la pareja. */
+  async function traerTarjetas() {
+    await hacer((t, con) => { const doc = JSON.parse(t); doc.tarjetas = tarjetasDe(doc, con); return { texto: JSON.stringify(doc) }; });
+    await window.PUENTE.pedir('pareja', { cambia: { tarjetas: [], mias: [] } });
+  }
+  /** Los gastos de una tarjeta que no están en la conjunta. Si hay pareja, desde que se enlazaron: lo de antes no se toca. */
+  const porPasar = (doc, nombre, desde) => doc.hojas.Gastos.slice(1).filter((f) => f[8] !== CJ && tarjetaDelGasto(f) === nombre && horaDe(f) >= (desde || 0));
+
   return {
-    async inicio() { poner((await window.PUENTE.pedir('inicio')).datos); return { hay: texto !== null }; },
+    async inicio() {
+      poner((await window.PUENTE.pedir('inicio')).datos);
+      if (texto !== null && !JSON.parse(texto).tarjetas) await enFila(traerTarjetas).catch((e) => console.warn('tarjetas', e)); // si no se puede, ya se preguntará
+      return { hay: texto !== null };
+    },
     crear() { return enFila(() => hacer((t) => ({ texto: t || crearCuenta() }))); },
-    /** Una copia guardada antes. Primero se comprueba que se puede abrir; solo entonces sustituye a lo que hay. */
+    /** Una copia guardada antes. Primero se comprueba que se puede abrir; solo entonces sustituye a lo que hay. Devuelve cuántos pagos posteriores siguen y cuántos faltan. */
     recuperar(copia) {
       return enFila(async () => {
         let doc;
         try { copia = await abrirCopia(copia); doc = JSON.parse(copia); deTexto(copia, { ms: Date.now() }); } catch (e) { doc = null; }
         if (!doc || !doc.hojas || !doc.hojas.Gastos) throw new Error('Error: ese archivo no es una copia de ByCash');
-        const r = await hacer(() => ({ texto: copia }));
+        const { siguen, hasta } = await hacer((ahora, con) => juntarCopia(copia, ahora, con));
         await window.PUENTE.pedir('pareja', { otraVez: true });
-        return r;
+        return { siguen, faltan: await window.PUENTE.pedir('olvidar', { vistos: JSON.parse(texto).vistos || [], hasta }) };
       });
     },
     copia() { return texto; },
@@ -3578,6 +3708,36 @@ window.BYCASH = (function () {
     /** Los gastos, del más nuevo al más viejo: { id, ms, importe, comercio, categoria, tarjeta, origen, nota, conjunta }. */
     gastos() {
       return (texto ? JSON.parse(texto).hojas.Gastos.slice(1) : []).filter((f) => f.some((v) => v !== '')).map((f) => ({ ms: Array.isArray(f[0]) ? f[0][0] : 0, importe: f[1], comercio: f[2], categoria: f[3], tarjeta: f[4], origen: f[5], nota: String(f[6] || ''), id: f[7], conjunta: f[8] === 'Conjunta' }));
+    },
+    /**
+     * Las tarjetas con las que se ha pagado en este iPhone, de la más usada a la que menos: { nombre, de, veces, nuevas, porPasar, ultimo }.
+     * «de»: 'dos', 'mia' o vacío si aún no se sabe. «desde»: cuándo se enlazó con su pareja; «nuevas» y «porPasar» cuentan a partir de ahí.
+     */
+    tarjetas(desde) {
+      if (contadas.texto === texto && contadas.desde === desde) return contadas.son;
+      const doc = texto ? JSON.parse(texto) : null, { dos, mias } = tarjetasDe(doc), hay = new Map();
+      const una = (nombre) => { if (!hay.has(nombre)) hay.set(nombre, { nombre, de: tieneTarjeta(dos, nombre) ? 'dos' : tieneTarjeta(mias, nombre) ? 'mia' : '', veces: 0, nuevas: 0, porPasar: 0, ultimo: null }); return hay.get(nombre); };
+      for (const f of doc ? doc.hojas.Gastos.slice(1) : []) {
+        const nombre = tarjetaDelGasto(f), ms = horaDe(f);
+        if (!nombre) continue;
+        const t = una(nombre);
+        t.veces++;
+        if (ms >= (desde || 0)) { t.nuevas++; if (f[8] !== CJ) t.porPasar++; }
+        if (!t.ultimo || ms > t.ultimo.ms) t.ultimo = { ms, importe: f[1], comercio: f[2] };
+      }
+      dos.forEach((t) => una(nombreTarjeta(t)));
+      contadas = { texto, desde, son: [...hay.values()].sort((x, y) => y.veces - x.veces) };
+      return contadas.son;
+    },
+    /** Desde ahora, esa tarjeta es de los dos (o mía). Si es de los dos, lo que ya se pagó con ella pasa también a la conjunta. Devuelve cuántos gastos pasan. */
+    ponerTarjeta(nombre, deLosDos) {
+      return enFila(async () => (await hacer((t, con) => {
+        const doc = JSON.parse(t), n = nombreTarjeta(nombre), { dos, mias } = tarjetasDe(doc, con), sin = (l) => l.filter((x) => nombreTarjeta(x) !== n);
+        const pasan = deLosDos ? porPasar(doc, n, con.e && con.desde) : [];
+        doc.tarjetas = { dos: sin(dos).concat(deLosDos ? n : []), mias: sin(mias).concat(deLosDos ? [] : n) };
+        pasan.forEach((f) => { f[8] = CJ; });
+        return { texto: JSON.stringify(doc), pasan: pasan.length };
+      })).pasan);
     },
     recoger() { return enFila(recoger); },
     hayCartas() { return window.PUENTE.pedir('buzon').then((r) => r.cartas.length > 0); },
@@ -3601,7 +3761,7 @@ window.BYCASH = (function () {
 (function () {
   'use strict';
   // Súbela en cada cambio, aquí y en version.json: si la de la web es otra, la app se recarga sola (ver buscarVersionNueva).
-  var VERSION = '2.2';
+  var VERSION = '2.3';
   var SIN = 'Sin categoría';
   var GUARDADA = 'gastos-conexion';
   var SIN_AVISO = 'gastos-sin-aviso-instalar';
@@ -3663,7 +3823,7 @@ window.BYCASH = (function () {
     apuntarIngreso: function (i) { return llamar('apuntarIngreso', [i]); },
     cambiar: function (id, cat) { return llamar('cambiar', [id, cat]); },
     cambiarIngreso: function (id, tipo, cat) { return llamar('cambiarIngreso', [id, tipo, cat]); },
-    cuenta: function (id, cuenta) { return llamar('cuenta', [id, cuenta]); },
+    cuenta: pasarDeCuenta,
     borrar: function (id) { return llamar('borrar', [id]); },
     repetir: function (id, cada) { return llamar('repetir', [id, cada]); },
     cambiarFijo: function (fila, concepto, importe) { return llamar('cambiarFijo', [fila, concepto, importe]); },
@@ -4783,7 +4943,7 @@ window.BYCASH = (function () {
       else fila.appendChild(plastico(t.nombre, true));
       var medio = el('span', 'medio');
       var linea = el('span', 'linea');
-      linea.appendChild(el('span', 't', t.nombre));
+      linea.appendChild(el('span', 't', conDueno(t.nombre)));
       linea.appendChild(el('span', 'importe', euros(t.gastado)));
       medio.appendChild(linea);
       var barra = el('span', 'barra-fina'), b = el('i');
@@ -5230,7 +5390,7 @@ window.BYCASH = (function () {
   }
   function formGasto(c, inicial) {
     var imp = campoTexto(c, '¿Cuánto?', true);
-    var com = campoTexto(c, '¿Dónde?', false, inicial ? 'Por ejemplo, Netflix' : 'Por ejemplo, Mercadona o Bizum a Mireia');
+    var com = campoTexto(c, '¿Dónde?', false, inicial ? 'Por ejemplo, Netflix' : 'Por ejemplo, Mercadona o Bizum a Ana');
     c.appendChild(el('label', 'campo', 'Categoría'));
     var cat = inicial && est.datos.listaCategorias.indexOf('Suscripciones') >= 0 ? 'Suscripciones' : '';
     c.appendChild(opcionesCategoria(['', '✨ Automática'], cat, function (v) { cat = v; }));
@@ -5272,7 +5432,7 @@ window.BYCASH = (function () {
   }
   function formIngreso(c) {
     var imp = campoTexto(c, '¿Cuánto?', true);
-    var de = campoTexto(c, '¿De quién?', false, 'Por ejemplo, Mireia');
+    var de = campoTexto(c, '¿De quién?', false, 'Por ejemplo, Ana');
     c.appendChild(el('label', 'campo', '¿Qué es?'));
     var cat = '';
     c.appendChild(opciones(listaCategorias(['', '💶 Dinero que entra']), '', function (v) { cat = v; }));
@@ -5410,9 +5570,8 @@ window.BYCASH = (function () {
       var filas = [
         ['Categoría', [emoji(g.categoria) + ' ' + g.categoria]],
         ['Cuenta', g.cuenta === CONJUNTA ? '👫 Conjunta' : '👤 Mía'],
-        ['Pagado con', pago],
-        ['Cómo entró', ORIGEN[g.origen] || g.origen || '—']
-      ];
+        ['Pagado con', pago]
+      ].concat(filaTarjeta(g), [['Cómo entró', ORIGEN[g.origen] || g.origen || '—']]);
       if (g.nota) filas.push(['Nota', g.nota]);
       c.appendChild(tique(g, { ficha: ficha(g.categoria, true), titulo: g.comercio, filas: filas }));
 
@@ -5640,7 +5799,6 @@ window.BYCASH = (function () {
   function empaquetar(x) { return btoa(String.fromCharCode.apply(null, new TextEncoder().encode(JSON.stringify(x)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
   function desempaquetar(t) { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), function (x) { return x.charCodeAt(0); }))); }
   function alAzar() { return empaquetar(Array.from(window.crypto.getRandomValues(new Uint8Array(16)))).slice(-22); }
-  function mismaTarjeta(a) { return function (b) { return norm(a).trim() === norm(b).trim(); }; }
   function enlazada() { return !!(pareja.con && pareja.con.e); }
   function laPareja(cambios) { return window.PUENTE.pedir('pareja', cambios || {}).then(function (r) { pareja = r; return r; }); }
   function pasarCorreo() { clearTimeout(salida); window.PUENTE.pedir('correo').catch(function () { return null; }); }
@@ -5662,46 +5820,93 @@ window.BYCASH = (function () {
   window.addEventListener('bycash-pasar', function () { clearTimeout(salida); salida = setTimeout(pasarCorreo, 3000); });
   document.addEventListener('visibilitychange', function () { if (enlazada()) pasarCorreo(); });
 
-  // ── Tarjetas ──
-  /** Las que han pagado algo en este iPhone, de la más usada a la que menos. */
-  function tarjetasVistas(desde) {
-    var veces = {}, nombre = {};
-    window.BYCASH.gastos().forEach(function (g) { if (g.tarjeta && g.origen === 'Apple Pay' && !/^Pagó /.test(g.nota) && g.ms >= (desde || 0)) { var k = norm(g.tarjeta).trim(); nombre[k] = g.tarjeta; veces[k] = (veces[k] || 0) + 1; } });
-    return Object.keys(veces).sort(function (a, b) { return veces[b] - veces[a]; }).map(function (k) { return nombre[k]; });
-  }
+  // ── De quién es cada tarjeta ──
+  // Se dice en el tique de un gasto y vale también sin pareja: desde ahí, lo pagado con la de los dos va solo a la conjunta (puente.js).
+  function lasTarjetas() { return window.BYCASH.tarjetas(enlazada() ? pareja.con.desde : 0); }
+  function laTarjeta(nombre) { return nombre ? lasTarjetas().filter(function (t) { return t.nombre === nombre; })[0] : null; }
+  /** Con la que se pagó un gasto. Nada si no fue con la Cartera de este iPhone. */
+  function suTarjeta(g) { return g.origen === 'Apple Pay' && !/^Pagó /.test(g.nota || '') ? laTarjeta(g.tarjeta) : null; }
   /** Una con la que se ha pagado desde el enlace y aún no se sabe de quién es. */
-  function tarjetaNueva() {
-    var c = pareja.con;
-    return enlazada() ? tarjetasVistas(c.desde).filter(function (t) { return !c.tarjetas.concat(c.mias || []).some(mismaTarjeta(t)); })[0] : '';
+  function tarjetaNueva() { return enlazada() ? lasTarjetas().filter(function (t) { return !t.de && t.nuevas; })[0] : null; }
+  /** En Análisis, la de los dos lleva su dibujo delante. */
+  function conDueno(nombre) { var t = laTarjeta(nombre); return (t && t.de === 'dos' ? '👫 ' : '') + nombre; }
+  /** La fila del tique. A quien no comparte nada no se le pregunta. */
+  function filaTarjeta(g) {
+    var t = suTarjeta(g);
+    if (!t || !(t.de || enlazada() || est.datos.hayConjunta || g.cuenta === CONJUNTA)) return [];
+    return [['Tarjeta', [boton(t.de === 'dos' ? '👫 De los dos' : t.de ? '👤 Mía' : '¿De quién es?', 'de-quien' + (t.de ? '' : ' falta'), function () { preguntarTarjeta(t.nombre); })]]];
   }
-  /** Desde ahora, esa tarjeta es de los dos (o no). Lo pagado con ella desde el enlace pasa también a la conjunta. */
-  function ponerTarjeta(t, deLosDos) {
-    var c = pareja.con, sin = function (l) { return (l || []).filter(function (x) { return !mismaTarjeta(t)(x); }); }, fila;
-    fila = laPareja({ cambia: { tarjetas: sin(c.tarjetas).concat(deLosDos ? [t] : []), mias: sin(c.mias).concat(deLosDos ? [] : [t]), preguntar: 0 } });
-    if (deLosDos) window.BYCASH.gastos().filter(function (g) { return mismaTarjeta(t)(g.tarjeta) && g.ms >= c.desde && !g.conjunta && !/^Pagó /.test(g.nota); })
-      .forEach(function (g) { fila = fila.then(function () { return llamar('cuenta', [g.id, CONJUNTA]); }); });
-    return fila.then(function () { parejaVista = JSON.stringify(pareja); cargar(true); mirarAtajo(); }).catch(function () { avisar('No se pudo guardar. Inténtalo otra vez.'); });
-  }
-  function preguntarTarjeta(t) {
-    abrirHoja(function (c) {
-      c.appendChild(el('h3', '', '¿Es la tarjeta de los dos?'));
-      c.appendChild(el('p', 'texto', 'Has pagado con «' + t + '». Si es la de la conjunta, lo que pagues con ella irá siempre ahí y le saldrá también a ' + pareja.con.n + '.'));
-      c.appendChild(boton('Sí, es la de los dos', 'principal', function () { ponerTarjeta(t, true).then(cerrarHoja); }));
-      c.appendChild(boton('No, es mía', 'secundario', function () { ponerTarjeta(t, false).then(cerrarHoja); }));
+  /** Al pasar un gasto a la conjunta, si no se sabe de quién es su tarjeta, se pregunta. */
+  function pasarDeCuenta(id, cuenta) {
+    return llamar('cuenta', [id, cuenta]).then(function (r) {
+      var g = cuenta === CONJUNTA && !esError(r) && window.BYCASH.gastos().filter(function (x) { return x.id === id; })[0], t = g && suTarjeta(g);
+      if (t && !t.de) setTimeout(function () {
+        if ($('hoja').classList.contains('abierta')) return;
+        $('aviso').classList.remove('visible');
+        preguntarTarjeta(t.nombre, true);
+      }, 450);
+      return r;
     });
   }
-  function hojaTarjetas(c, con) {
-    var todas = tarjetasVistas(), caja = el('div', 'opciones');
-    con.tarjetas.forEach(function (t) { if (!todas.some(mismaTarjeta(t))) todas.push(t); });
+  function ponerTarjeta(t, deLosDos) {
+    return window.BYCASH.ponerTarjeta(t.nombre, deLosDos).then(function (pasan) {
+      return laPareja(enlazada() ? { cambia: { preguntar: 0 } } : null).then(function () {
+        parejaVista = JSON.stringify(pareja);
+        cargar(true);
+        mirarAtajo();
+        return pasan;
+      });
+    });
+  }
+  function contarTarjeta(deLosDos, pasan) {
+    avisar(!deLosDos ? 'Hecho: es tuya.' : !pasan ? 'Hecho: lo que pagues con ella irá a la conjunta.' : 'Hecho: ' + (pasan === 1 ? 'un gasto pasa' : pasan + ' gastos pasan') + ' a la conjunta.');
+  }
+  function ultimoPago(t) { return t.ultimo ? euros(t.ultimo.importe) + ' en ' + t.ultimo.comercio + ', ' + cuando(t.ultimo.ms) : 'sin pagos todavía'; }
+  /** «recien»: se acaba de pasar a la conjunta un gasto pagado con ella. */
+  function preguntarTarjeta(nombre, recien) {
+    var t = laTarjeta(nombre), otra = lasTarjetas().filter(function (x) { return x.nombre !== nombre && norm(x.nombre) === norm(nombre); })[0];
+    if (!t) return;
+    var ella = enlazada() ? pareja.con.n : '', viejos = !t.porPasar ? '' : t.porPasar === 1 ? 'l gasto que ya tienes con ella pasa' : 'os ' + t.porPasar + ' gastos que ya tienes con ella pasan';
+    abrirHoja(function (c) {
+      var responder = function (deLosDos) {
+        return function () {
+          var botones = c.querySelectorAll('button');
+          porTodas(botones, function (b) { b.disabled = true; });
+          ponerTarjeta(t, deLosDos).then(function (pasan) { cerrarHoja(); contarTarjeta(deLosDos, pasan); })
+            .catch(function () { porTodas(botones, function (b) { b.disabled = false; }); avisar('No se pudo guardar. Inténtalo otra vez.'); });
+        };
+      };
+      c.appendChild(el('h3', '', t.de === 'dos' ? 'Es la tarjeta de los dos' : t.de ? 'Es tu tarjeta' : '¿Es la tarjeta de los dos?'));
+      var cual = el('div', 'cual'), dice = el('div');
+      cual.appendChild(plastico(t.nombre));
+      dice.appendChild(el('b', '', t.nombre));
+      dice.appendChild(el('span', '', 'Último pago: ' + ultimoPago(t)));
+      cual.appendChild(dice);
+      c.appendChild(cual);
+      if (t.de === 'dos') c.appendChild(el('p', 'texto', 'Lo que pagas con ella va solo a la conjunta' + (ella ? ' y le sale también a ' + ella : '') + '.'));
+      else if (t.de) c.appendChild(el('p', 'texto', 'Lo que pagas con ella se queda en lo tuyo.' + (viejos ? ' Si es la de los dos, ' + (t.porPasar === 1 ? 'e' : 'l') + viejos + ' a la conjunta.' : '')));
+      else c.appendChild(el('p', 'texto', (recien ? 'Ese gasto ya está en la conjunta. ' : '') + 'Si la tarjeta es de los dos, lo que pagues con ella irá solo a la conjunta' + (ella ? ' y le saldrá también a ' + ella : '') + '.' + (viejos ? (t.porPasar === 1 ? ' E' : ' L') + viejos + ' también.' : '')));
+      if (otra) c.appendChild(el('p', 'texto', '«' + otra.nombre + '» es otra, aunque se llame casi igual.'));
+      if (t.de !== 'dos') c.appendChild(boton('Sí, es la de los dos', t.de ? 'secundario' : 'principal', responder(true)));
+      if (t.de !== 'mia') c.appendChild(boton('No, es mía', 'secundario', responder(false)));
+      if (t.de === 'dos') c.appendChild(el('p', 'ayuda', 'Lo que ya está en la conjunta se queda allí.'));
+    });
+  }
+  function hojaTarjetas(c) {
+    var caja = el('div', 'suyas'), todas = lasTarjetas().slice().sort(function (a, b) { return (b.de === 'dos') - (a.de === 'dos'); });
     c.appendChild(el('label', 'campo', '¿Con qué tarjeta pagas lo de los dos?'));
     todas.forEach(function (t) {
-      var si = con.tarjetas.some(mismaTarjeta(t)), b = boton(t, 'opcion' + (si ? ' elegida' : ''), function () {
+      var si = t.de === 'dos', b = boton('', 'suya', function () {
         si = !si;
-        b.classList.toggle('elegida', si);
         b.setAttribute('aria-pressed', String(si));
-        ponerTarjeta(t, si);
-      });
+        ponerTarjeta(t, si).then(function (pasan) { contarTarjeta(si, pasan); }).catch(function () { avisar('No se pudo guardar. Inténtalo otra vez.'); });
+      }), dice = el('span', 'medio');
       b.setAttribute('aria-pressed', String(si));
+      b.appendChild(plastico(t.nombre, true));
+      dice.appendChild(el('b', '', t.nombre));
+      dice.appendChild(el('small', '', capital(ultimoPago(t))));
+      b.appendChild(dice);
+      b.appendChild(el('i'));
       caja.appendChild(b);
     });
     if (todas.length) c.appendChild(caja);
@@ -5755,7 +5960,7 @@ window.BYCASH = (function () {
       };
     };
     c.appendChild(boton('Invitar a mi pareja', 'principal', conNombre(function (n) {
-      laPareja({ pon: { estado: 'invitada', yo: n, j: alAzar(), tarjetas: [], mias: [] } }).then(function () { invitar(); return abrirPareja(); });
+      laPareja({ pon: { estado: 'invitada', yo: n, j: alAzar() } }).then(function () { invitar(); return abrirPareja(); });
     })));
     c.appendChild(boton('Me han invitado', 'secundario', conNombre(hojaPegar)));
     c.appendChild(el('p', 'ayuda', '🔒 Cada uno guarda sus gastos en su iPhone. Solo se comparten los de la conjunta, cifrados.'));
@@ -5788,7 +5993,7 @@ window.BYCASH = (function () {
       c.appendChild(el('h3', '', 'Te invita ' + ella.n));
       c.appendChild(el('p', 'texto', 'Desde ahora, los gastos de la conjunta os saldrán a los dos. Los tuyos siguen siendo solo tuyos.'));
       c.appendChild(boton('Enlazarnos', 'principal', function () {
-        var antes = pareja.con || {}, con = { yo: yo, s: alAzar(), estado: 'enlazando', saluda: 1, desde: antes.j === ella.j && antes.desde || Date.now(), tarjetas: antes.tarjetas || [], mias: antes.mias || [], preguntar: 1 }, k;
+        var antes = pareja.con || {}, con = { yo: yo, s: alAzar(), estado: 'enlazando', saluda: 1, desde: antes.j === ella.j && antes.desde || Date.now(), preguntar: 1 }, k;
         for (k in ella) con[k] = ella[k];
         laPareja({ pon: con }).then(function () { pasarCorreo(); cargar(true); return abrirPareja(); }).catch(function () { avisar('No se pudo guardar. Inténtalo otra vez.'); });
       }));
@@ -5813,18 +6018,17 @@ window.BYCASH = (function () {
     linea.classList.toggle('bien', con.estado === 'enlazada' && !pareja.quedan);
     c.appendChild(linea);
     if (con.estado === 'enlazando' || pareja.quedan) c.appendChild(el('p', 'ayuda', 'Si no hay internet, saldrá solo cuando vuelva.'));
-    hojaTarjetas(c, con);
+    hojaTarjetas(c);
     c.appendChild(el('p', 'ayuda separada', 'Todo lo que pongas, cambies o borres en la conjunta le cambia también a ' + con.n + '. Un gasto fijo de los dos, ponlo solo uno.'));
     botonConfirmar(c, 'boton-2 rojo quitar', 'Quitar el enlace', 'Toca otra vez para quitarlo', function () { return quitarPareja().then(function () { return 'Enlace quitado.'; }); }, 'No se pudo quitar.');
   }
   /** El aviso de Inicio, si hay algo que hacer: el texto y qué hace al tocarlo. */
   function avisoPareja() {
-    var c = pareja.con, t;
+    var c = pareja.con, t = tarjetaNueva(), todas = c && c.e ? lasTarjetas() : [];
     if (!c || !c.e || c.estado === 'invitada') return null;
     if (c.estado === 'perdida') return ['La ByCash de ' + c.n + ' no contesta', abrirPareja];
-    t = tarjetaNueva();
-    if (t) return ['¿«' + t + '» es la tarjeta de los dos?', function () { preguntarTarjeta(t); }];
-    return c.preguntar && !c.tarjetas.length && tarjetasVistas().length ? ['¿Con qué tarjeta pagas lo de los dos?', function () { laPareja({ cambia: { preguntar: 0 } }).then(abrirPareja); }] : null;
+    if (t) return ['¿«' + t.nombre + '» es la tarjeta de los dos?', function () { preguntarTarjeta(t.nombre); }];
+    return c.preguntar && todas.length && !todas.some(function (x) { return x.de === 'dos'; }) ? ['¿Con qué tarjeta pagas lo de los dos?', function () { laPareja({ cambia: { preguntar: 0 } }).then(abrirPareja); }] : null;
   }
 
   // ── Alta: de verla en Safari a que los pagos entren solos ──
@@ -5948,7 +6152,7 @@ window.BYCASH = (function () {
       window.BYCASH.crear().then(function () { return llamar('estado'); }).then(seguirAlta).catch(function (e) { b.disabled = false; decirError(error, e); });
     }));
     c.appendChild(boton('Tengo una copia guardada', 'alta-enlace', function () {
-      elegirCopia().then(function () { return llamar('estado'); }).then(seguirAlta).catch(function (e) { decirError(error, e); });
+      elegirCopia().then(function (r) { return llamar('estado').then(seguirAlta).then(function () { contarCopia(r); }); }).catch(function (e) { decirError(error, e); });
     }));
     c.appendChild(error);
     c.appendChild(el('p', 'ayuda alta-pie', '🔒 Tus gastos se guardan solo en este iPhone. Nadie más los ve.'));
@@ -6134,16 +6338,28 @@ window.BYCASH = (function () {
     $('conectar').hidden = true;
     $('app').hidden = false;
     $('pestanas').hidden = false;
-    cargar();
+    cargar().then(abrirTocado);
     desdeAviso = false;
     mirarAtajo();
-    mirarPareja().then(function () { if (pareja.quedan) pasarCorreo(); }); // lo que no salió la última vez
+    mirarPareja().then(function () { if (pareja.quedan || (enlazada() && (pareja.con.pide || pareja.con.saluda))) pasarCorreo(); }); // lo que no salió la última vez
     decirNueva();
     mirarNueva();
     // Un pago con la app abierta (o al volver a ella) sale enseguida, sin tener que actualizar: sw.js avisa y, por si acaso, se mira cada poco.
     vigia = setInterval(function () { if (!document.hidden) { traer(); mirarPareja(); } }, 4000);
   }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function () { traer(); if (!$('app').hidden) mirarPareja(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function () { traer(); if (!$('app').hidden) mirarPareja(); abrirTocado(); });
+  /** Al tocar el aviso de un pago se abre su tique, donde también se dice de quién es la tarjeta. Si hay otra cosa abierta, no se molesta. */
+  function abrirTocado() {
+    if ($('app').hidden) return;
+    window.PUENTE.pedir('tocado').then(function (ms) {
+      if (!ms) return null;
+      var dia = new Date(ms);
+      return API.datos(dia.getFullYear() + '-' + pad(dia.getMonth() + 1)).then(function (d) {
+        var es = window.BYCASH.gastos().filter(function (x) { return x.ms === ms; })[0], g = es && d.vistas.todo.gastos.filter(function (x) { return x.id === es.id; })[0];
+        if (g && !$('hoja').classList.contains('abierta')) abrirDetalle(g);
+      });
+    }).catch(function () { return null; });
+  }
   /** Antes de enseñar un mes, entran los pagos que esperaban. Si alguno llegó sin importe, se dice: no se pierde en silencio. */
   function datosConBuzon(mes) {
     return window.BYCASH.recoger().then(function (r) {
@@ -6198,6 +6414,12 @@ window.BYCASH = (function () {
       i.click();
     });
   }
+  /** Qué ha pasado con los pagos que llegaron después de esa copia. Si falta alguno, Scriptable lo tiene. */
+  function contarCopia(r) {
+    var uno = r.faltan === 1;
+    if (r.faltan) avisarConBoton('Copia recuperada. ' + (uno ? 'Falta un pago' : 'Faltan ' + r.faltan + ' pagos') + ' de después.', uno ? 'Traerlo' : 'Traerlos', function () { abrirFuera('scriptable:///run/ByCash'); }, 12000);
+    else avisar('Copia recuperada.' + (r.siguen ? (r.siguen === 1 ? ' Sigue el pago' : ' Siguen los ' + r.siguen + ' pagos') + ' de después.' : ''));
+  }
   function abrirCopias() {
     abrirHoja(function (c) {
       c.appendChild(el('h3', '', 'Copias de seguridad'));
@@ -6220,10 +6442,10 @@ window.BYCASH = (function () {
         if (r.conectado) c.appendChild(boton('Guardar ahora en iCloud', 'principal', copiaNube));
         c.appendChild(boton('Guardar en otro sitio', r.conectado ? 'secundario' : 'principal', guardarCopia));
         c.appendChild(boton('Recuperar una copia', 'secundario', function () {
-          elegirCopia().then(function () { cerrarHoja(); memoria = {}; est.datos = null; entrar(); avisar('Copia recuperada.'); })
+          elegirCopia().then(function (r) { cerrarHoja(); memoria = {}; est.datos = null; entrar(); contarCopia(r); })
             .catch(function (e) { avisar(String(e.message || e).replace(/^Error: /, '')); });
         }));
-        c.appendChild(el('p', 'ayuda', 'Al recuperar, la copia sustituye a los gastos que tienes ahora aquí.'));
+        c.appendChild(el('p', 'ayuda', 'La copia sustituye a los gastos que tienes ahora aquí. Los pagos que llegaron después de ella se quedan.'));
       });
     });
   }
@@ -6269,7 +6491,7 @@ window.BYCASH = (function () {
     var habia = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', function () { if (habia) { nuevaLista = true; estrenar(); } habia = true; });
     document.addEventListener('pointerdown', function () { tocada = true; }, true);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) return; tocada = false; estrenar(); mirarNueva(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) return; tocada = false; setTimeout(abrirTocado, 400); estrenar(); mirarNueva(); });
   }
   function decirNueva() {
     var antes = window.MEMORIA.getItem('version');

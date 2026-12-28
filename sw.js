@@ -1,7 +1,7 @@
 // La parte de ByCash que sigue despierta con la app cerrada: recibe los pagos y guarda la app para abrirla sin cobertura.
 // Los pagos los manda Scriptable desde este mismo iPhone, cifrados: solo se pueden abrir aquí. Lo único que sale, y solo si hay una pareja
 // enlazada, son los gastos de la cuenta conjunta, en un sobre cerrado para ella (correo.js).
-const GUARDADO = 'bycash-app-2.2-1b66879be0', COSAS = ['./', 'manifest.webmanifest', 'icono.png'];
+const GUARDADO = 'bycash-app-2.3-24e88edbf4', COSAS = ['./', 'manifest.webmanifest', 'icono.png'];
 // Dónde guarda ByCash las cosas en este iPhone. Lo usan la pantalla y sw.js, que es quien recibe los pagos con la app cerrada.
 const CAJA = (function () {
   let abierta = null;
@@ -179,11 +179,27 @@ function crearEmpujon(azar) { // azar(n): n bytes al azar, de calidad
   };
 }
 
+// ── De quién es cada tarjeta ──
+// Se guarda con los gastos, así que vale también sin una pareja enlazada: tarjetas = { dos: [nombres], mias: [nombres] }. El nombre cuenta tal
+// cual lo da la Cartera, con sus mayúsculas: dos del mismo banco pueden llamarse «BANCO VISA» y «Banco Visa».
+const CJ = 'Conjunta', SIN = 'Sin categoría', PAGO = /^Pagó (.+?)(?: · |$)/;
+const nombreTarjeta = (t) => String(t === undefined || t === null ? '' : t).normalize('NFC').replace(/\s+/g, ' ').trim();
+const tieneTarjeta = (lista, t) => { const n = nombreTarjeta(t); return !!n && lista.some((x) => nombreTarjeta(x) === n); };
+/** Hasta la 2.2 iban con el enlace de la pareja («con»). */
+const tarjetasDe = (doc, con) => (doc && doc.tarjetas) || { dos: (con && con.tarjetas) || [], mias: (con && con.mias) || [] };
+/** Un pago que manda el atajo, hecho con la de los dos. */
+const esDeLosDos = (dos, c) => !!(c.tarjeta && !c.cuenta && String(c.importe === undefined ? '' : c.importe).trim() && tieneTarjeta(dos, c.tarjeta));
+/** Con qué tarjeta se pagó algo en este iPhone. Vacío si no entró con la Cartera o si lo pagó el otro. */
+const tarjetaDelGasto = (f) => (f[5] === 'Apple Pay' && !PAGO.test(f[6]) ? nombreTarjeta(f[4]) : '');
+
 // ── La cuenta conjunta, por dentro ──
 // Cada gasto de los dos lleva una clave común («k») y la hora de su último cambio («v»). Tras cada guardado se compara con lo último que se
 // compartió y sale lo que ha cambiado; al llegar algo del otro, gana lo más nuevo. En los datos: conjunta = { j, fuera, m: { k: { id, v, e } } }.
-const CJ = 'Conjunta', PAGO = /^Pagó (.+?)(?: · |$)/;
 const comoEsta = (f) => JSON.stringify([f[1], f[2], f[3]]);
+/** El instante de un gasto. */
+const horaDe = (f) => (Array.isArray(f[0]) ? f[0][0] : 0);
+/** Lo que el banco avisa que ha pagado el otro. No se le manda: lo hace su ByCash y, al llegar, se juntan (ponerClave). */
+const avisoDelOtro = (f) => PAGO.test(f[6]) && !/^(Apple Pay|Manual|Fijo|Bizum)$/.test(f[5]);
 /** Al enlazarse empieza de cero: los gastos que ya estaban en la conjunta se quedan donde están. */
 function prepararConjunta(texto, con) {
   const doc = JSON.parse(texto);
@@ -195,7 +211,7 @@ const porId = (doc) => new Map(doc.hojas.Gastos.slice(1).filter((f) => f[7]).map
 /** Cómo viaja un gasto: cuándo, importe, comercio, categoría con su emoji, tarjeta y quién lo pagó. */
 function sobreGasto(doc, con) {
   const emojis = new Map((doc.hojas['Categorías'] || []).map((f) => [f[0], f[2]]));
-  return (f) => ({ ms: Array.isArray(f[0]) ? f[0][0] : 0, i: f[1], c: f[2], cat: f[3], em: emojis.get(f[3]) || '', t: f[4], de: (PAGO.exec(f[6]) || [0, con.yo])[1] });
+  return (f) => ({ ms: horaDe(f), i: f[1], c: f[2], cat: f[3], em: emojis.get(f[3]) || '', t: f[4], de: (PAGO.exec(f[6]) || [0, con.yo])[1] });
 }
 /** Todo lo compartido, tal como está ahora: para un iPhone nuevo o uno que ha recuperado una copia. Los borrados, también. */
 function todoLoCompartido(texto, con) {
@@ -215,25 +231,43 @@ function cambiosConjunta(texto, con, ahora) {
     if (!f) { m[k] = { v, x: 'borrado' }; cambios.push({ k, v, x: 'borrado', g: { i, c } }); } else if (f[8] !== CJ) { m[k] = { id: x.id, v, x: 'mio' }; cambios.push({ k, v, x: 'mio', g: { i, c } }); } else if (comoEsta(f) !== x.e) { m[k] = { id: x.id, v, e: comoEsta(f) }; cambios.push({ k, v, g: gasto(f) }); }
   }
   for (const [id, f] of filas) {
-    if (f[8] !== CJ || clave.has(id) || fuera.includes(id)) continue;
+    if (f[8] !== CJ || clave.has(id) || fuera.includes(id) || avisoDelOtro(f)) continue;
     const k = ahora + '-' + String(id).replace(/\W/g, '').slice(0, 10);
     m[k] = { id, v: ahora, e: comoEsta(f) };
     cambios.push({ k, v: ahora, a: 1, g: gasto(f) });
   }
   return { texto: JSON.stringify(doc), cambios };
 }
-/** Apunta la clave de un gasto recién metido, que siempre entra el primero. «antes»: cuántos había. */
-function marcarNuevo(texto, k, v, antes) {
-  const doc = JSON.parse(texto), g = doc.hojas.Gastos;
-  if (g.length > antes) doc.conjunta.m[k] = { id: g[1][7], v, e: comoEsta(g[1]) };
-  return { texto: JSON.stringify(doc), hubo: g.length > antes };
+/**
+ * Le pone su clave al gasto que acaba de entrar; «r» es lo que ha contestado atenderAtajo. Es el primero de la lista o, si un aviso del banco lo
+ * trajo antes, aquel al que se le ha completado la nota. Si ese ya se había compartido con otra clave, la vieja se retira: el otro lo tendría dos veces.
+ */
+function ponerClave(antes, r, k, v) {
+  const doc = JSON.parse(r.texto), G = doc.hojas.Gastos, m = doc.conjunta.m, nuevo = /^Apuntado/.test(r.respuesta);
+  const notas = nuevo ? null : new Map(JSON.parse(antes).hojas.Gastos.slice(1).map((f) => [f[7], f[6]]));
+  const f = nuevo ? G[1] : G.find((y, i) => i && notas.has(y[7]) && notas.get(y[7]) !== y[6]);
+  if (!f) return { texto: r.texto, hubo: false };
+  for (const x of Object.values(m)) if (x.id === f[7]) x.id = '';
+  f[8] = CJ;
+  m[k] = { id: f[7], v, e: comoEsta(f) };
+  return { texto: JSON.stringify(doc), hubo: true };
+}
+/** Un pago de antes de enlazarse que llega tarde: es de los dos, pero no se manda. */
+function dejarFuera(r) {
+  const doc = JSON.parse(r.texto);
+  if (/^Apuntado/.test(r.respuesta)) doc.conjunta.fuera.push(doc.hojas.Gastos[1][7]);
+  return JSON.stringify(doc);
 }
 /** Pone aquí un cambio hecho por el otro. */
 function aplicarCambio(texto, c, con) {
   let doc = JSON.parse(texto);
-  const x = doc.conjunta.m[c.k];
+  const x = doc.conjunta.m[c.k], g = c.g || {}, G = doc.hojas.Gastos;
   if (x && x.v >= c.v) return { texto, hubo: false };
-  const G = doc.hojas.Gastos, n = x && x.id ? G.findIndex((f, i) => i && f[7] === x.id) : -1, f = n > 0 ? G[n] : null, g = c.g || {}, SIN = 'Sin categoría';
+  // Sin clave aquí, puede que ya esté. Un pago de este iPhone que el otro devuelve tiene la misma hora, hasta la milésima; en un historial traído
+  // de fuera (doc.desde), casi la misma.
+  const conClave = new Set(Object.values(doc.conjunta.m).map((y) => y.id)), viejo = doc.desde && g.ms <= doc.desde;
+  const yaEsta = (f) => !c.x && !conClave.has(f[7]) && ((g.t && f[5] === 'Apple Pay' && horaDe(f) === g.ms) || (viejo && f[8] === CJ && f[1] === g.i && Math.abs(horaDe(f) - g.ms) < 6e5));
+  const n = G.findIndex((f, i) => i && (x ? x.id && f[7] === x.id : yaEsta(f))), f = n > 0 ? G[n] : null;
   if (c.x) {
     // Si dice que era cosa suya o mía y lo pagué yo, vuelve a lo mío; si lo pagó el otro, aquí sobra.
     if (f && c.x === 'mio' && !PAGO.test(f[6])) { f[8] = 'Personal'; doc.conjunta.m[c.k] = { id: x.id, v: c.v, x: 'mio' }; } else { if (f) G.splice(n, 1); doc.conjunta.m[c.k] = { v: c.v, x: c.x }; }
@@ -244,10 +278,11 @@ function aplicarCambio(texto, c, con) {
     if (r.texto !== null) { texto = r.texto; doc = JSON.parse(texto); }
   }
   if (f) {
-    const y = doc.hojas.Gastos.find((z) => z[7] === x.id);
-    y[1] = g.i; y[2] = g.c; y[8] = CJ;
+    const y = doc.hojas.Gastos.find((z) => z[7] === f[7]);
+    if (typeof g.i === 'number') y[1] = g.i;
+    y[2] = g.c; y[8] = CJ;
     if (g.cat) y[3] = g.cat;
-    doc.conjunta.m[c.k] = { id: x.id, v: c.v, e: comoEsta(y) };
+    doc.conjunta.m[c.k] = { id: f[7], v: c.v, e: comoEsta(y) };
     return { texto: JSON.stringify(doc), hubo: true };
   }
   const cuerpo = { importe: g.i, comercio: g.c, cuenta: 'conjunta' };
@@ -255,7 +290,51 @@ function aplicarCambio(texto, c, con) {
   if (g.cat && g.cat !== SIN) cuerpo.categoria = g.cat;
   if (g.de && g.de !== con.yo) cuerpo.nota = 'Pagó ' + g.de;
   const r = atenderAtajo(texto, JSON.stringify(cuerpo), g.ms || c.v);
-  return r.texto === null ? { texto, hubo: false } : marcarNuevo(r.texto, c.k, c.v, G.length);
+  return r.texto === null ? { texto, hubo: false } : ponerClave(texto, r, c.k, c.v);
+}
+
+// ── Recuperar una copia ──
+/** Las horas exactas de lo que entró solo. La de un pago es también el principio del nombre de su carta: por ahí se sabe si ya está. */
+const horasDe = (doc) => new Set([...doc.hojas.Gastos.slice(1).filter((f) => !/^(Manual|Fijo)$/.test(f[5])), ...(doc.hojas.Ingresos || []).slice(1).filter((f) => f[6] !== 'Manual')].map(horaDe));
+/** La categoría que le toca a un comercio según lo aprendido en esos datos. */
+function categoriaSegun(texto, comercio) {
+  const r = atenderAtajo(texto, JSON.stringify({ importe: 0.01, comercio, tarjeta: '-' }));
+  return /^Apuntado/.test(r.respuesta) ? JSON.parse(r.texto).hojas.Gastos[1][3] : SIN;
+}
+/**
+ * La copia, más los pagos que llegaron solos a este iPhone después de hacerla, que no están en ningún otro sitio. Lo demás, como en la copia.
+ * «desde»: hasta cuándo sabe un historial traído de fuera; lo de antes ya está en él. Devuelve cuántos siguen y hasta cuándo sabe la copia.
+ */
+function juntarCopia(copia, ahora, con) {
+  let doc = JSON.parse(con.e ? prepararConjunta(copia, con) : copia);
+  const a = ahora ? JSON.parse(ahora) : null, aqui = tarjetasDe(a || doc, con), alli = tarjetasDe(doc), hasta = Math.max(doc.creada || 0, doc.atajo || 0, doc.desde || 0);
+  const nuevas = (l) => l.filter((t) => !tieneTarjeta(aqui.dos.concat(aqui.mias), t)), dos = nuevas(alli.dos); // lo que se haya dicho en este iPhone es más nuevo
+  const tarjetas = { dos: aqui.dos.concat(dos), mias: aqui.mias.concat(nuevas(alli.mias)) };
+  if (!a) { doc.tarjetas = tarjetas; return { texto: JSON.stringify(doc), siguen: 0, hasta }; }
+  const ya = new Set(doc.vistos || []), horas = horasDe(doc), hora = (n) => parseInt(n, 10);
+  const nombres = (a.vistos || []).filter((n) => !/-p\d+$/.test(n) && !ya.has(n) && hora(n) > (doc.desde || 0)), son = new Set(nombres.map(hora).filter((ms) => !horas.has(ms)));
+  const siguen = a.hojas.Gastos.slice(1).filter((f) => son.has(horaDe(f))), entran = (a.hojas.Ingresos || []).slice(1).filter((f) => son.has(horaDe(f)));
+  for (const f of siguen) {
+    if (f[3] === SIN) f[3] = categoriaSegun(copia, f[2]);
+    else if (!doc.hojas['Categorías'].some((y) => y[0] === f[3])) { // una creada después
+      const c = a.hojas['Categorías'].find((y) => y[0] === f[3]), r = atenderApp(JSON.stringify(doc), { accion: 'crearCategoria', args: [f[3], (c && c[2]) || ''] });
+      if (r.texto !== null) doc = JSON.parse(r.texto);
+    }
+    if (tieneTarjeta(dos, tarjetaDelGasto(f))) f[8] = CJ;
+  }
+  doc.hojas.Gastos.splice(1, 0, ...siguen);
+  doc.hojas.Ingresos.splice(1, 0, ...entran);
+  if (con.e) {
+    const c = a.conjunta && a.conjunta.j === con.j ? a.conjunta : { fuera: [], m: {} }, ids = new Set(siguen.map((f) => f[7]));
+    for (const k of Object.keys(c.m)) if (ids.has(c.m[k].id) && !doc.conjunta.m[k]) doc.conjunta.m[k] = c.m[k];
+    doc.conjunta.fuera.push(...siguen.filter((f) => c.fuera.includes(f[7]) || horaDe(f) < con.desde).map((f) => f[7]));
+  }
+  doc.tarjetas = tarjetas;
+  doc.vistos = (doc.vistos || []).concat(nombres).slice(-300);
+  doc.sinLeer = (doc.sinLeer || []).concat((a.sinLeer || []).filter((x) => son.has(x.ms))).slice(-20);
+  doc.atajo = Math.max(doc.atajo || 0, a.atajo || 0);
+  doc.alta = doc.alta || a.alta;
+  return { texto: JSON.stringify(doc), siguen: siguen.length + entran.length, hasta };
 }
 // ── El correo con la ByCash de la pareja ──
 // Va dentro de sw.js, que sigue despierto con la app cerrada. Cada cambio sale numerado, en un sobre que solo puede abrir el otro iPhone, y el
@@ -319,11 +398,12 @@ async function repartir() {
   }
 }
 
-/** Un pago de este iPhone con la tarjeta de los dos: se marca y se manda ya, sin esperar a que nadie abra la app. */
-function esDeLosDos(con, x) {
-  const igual = (t) => String(t).trim().toLowerCase(), c = x.cuerpo;
-  return !!(con && con.e && c.tarjeta && !c.cuenta && String(c.importe || '').trim() && x.ms >= con.desde && con.tarjetas.some((t) => igual(t) === igual(c.tarjeta)));
+/** Las tarjetas de los dos. Si no se pueden leer, el pago entra igual y la app lo pone en su sitio al abrirla. */
+async function lasDeLosDos(con) {
+  try { const d = await CAJA.leer('datos'); return tarjetasDe(d && JSON.parse(d.texto), con).dos; } catch (e) { console.warn('tarjetas', e); return []; }
 }
+/** Un pago de este iPhone con la de los dos va a la conjunta; si hay pareja, se le manda ya, sin esperar a que nadie abra la app. */
+const aLaConjunta = (dos, con) => (x) => (esDeLosDos(dos, x.cuerpo) ? { ...x, cuerpo: { ...x.cuerpo, cuenta: 'conjunta' }, ...(con && con.e && x.ms >= con.desde ? { pasada: 1 } : {}) } : x);
 const paraPareja = (con) => (x) => (x.pasada ? { k: x.nombre, v: x.ms, a: 1, g: { ms: x.ms, i: x.cuerpo.importe, c: x.cuerpo.comercio || '', t: x.cuerpo.tarjeta, de: con.yo } } : null);
 
 /** Deja por mandar todo lo compartido, como está ahora, y lo que se pagó con la app cerrada, que aún no está en los datos. */
@@ -338,7 +418,7 @@ async function pasarTodo(con) {
     })));
   });
 }
-/** Lo que llega de la otra ByCash. Devuelve el aviso que hay que enseñar: título, texto y etiqueta. */
+/** Lo que llega de la otra ByCash. Devuelve el aviso que hay que enseñar: título, texto, etiqueta y la hora del gasto. */
 async function recibirPareja(m) {
   const con = await CAJA.leer('pareja'), de = String(m.de).slice(0, 24), l = m.mias;
   const esperada = con && con.estado === 'invitada', misma = con && con.s && con.s === m.s;
@@ -378,11 +458,11 @@ async function recibirPareja(m) {
   if (falta) await cambiarPareja({ pide: falta });
   if (!nuevos.length) return ['La conjunta está al día', 'No falta nada de ' + de + '.'];
   if (nuevos.length > 1) return [nuevos.length + ' cambios en la conjunta', de + ': ' + [...new Set(nuevos.map((x) => x.g.c))].filter(Boolean).slice(0, 4).join(', ')];
-  const x = nuevos[0], que = x.g.c || 'un gasto', precio = euros(x.g.i), id = x.k;
+  const x = nuevos[0], que = x.g.c || 'un gasto', precio = euros(x.g.i), id = x.k, ms = x.g.ms;
   if (x.x === 'borrado') return [de + ' ha borrado ' + que, precio + ', de la conjunta', id];
   if (x.x) return [de + ' ha sacado ' + que, 'Ya no está en la conjunta', id];
-  if (x.a) return [resumen({ importe: x.g.i, comercio: x.g.c }), de + ', en la conjunta', id];
-  return [de + ' ha cambiado ' + que, precio + (x.g.cat ? ' · ' + x.g.cat : ''), id];
+  if (x.a) return [resumen({ importe: x.g.i, comercio: x.g.c }), de + ', en la conjunta', id, ms];
+  return [de + ' ha cambiado ' + que, precio + (x.g.cat ? ' · ' + x.g.cat : ''), id, ms];
 }
 
 function contar(m, nuevas, primera) {
@@ -392,7 +472,7 @@ function contar(m, nuevas, primera) {
   if (!nuevas.length) return ['ByCash está al día', 'No faltaba ningún pago.'];
   if (nuevas.length > 1) return [nuevas.length + ' pagos nuevos', nuevas.map((x) => x.cuerpo.comercio || x.cuerpo.titulo).filter(Boolean).slice(0, 4).join(', ')];
   const c = nuevas[0].cuerpo, que = resumen(c);
-  if (que || c.aviso) return [que || 'Aviso del banco', nuevas[0].pasada ? 'En la conjunta' : 'Recibido en ByCash'];
+  if (que || c.aviso) return [que || 'Aviso del banco', c.cuenta === 'conjunta' ? 'En la conjunta' : 'Recibido en ByCash'];
   return ['El atajo funciona', 'Toca aquí para volver a ByCash y seguir.'];
 }
 async function avisarVentanas() { for (const v of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) v.postMessage('hay'); }
@@ -402,15 +482,15 @@ self.addEventListener('push', (e) => {
     try { m = e.data.json(); } catch (x) { m = {}; }
     if (m.de) {
       try { dePareja = await recibirPareja(m); await avisarVentanas(); } finally {
-        const [titulo, texto, etiqueta] = dePareja || ['La conjunta ha cambiado', 'Ábrela para verlo.'];
-        await self.registration.showNotification(titulo, { body: texto, icon: 'icono.png', tag: etiqueta || 'pareja' });
+        const [titulo, texto, etiqueta, ms] = dePareja || ['La conjunta ha cambiado', 'Ábrela para verlo.'];
+        await self.registration.showNotification(titulo, { body: texto, icon: 'icono.png', tag: etiqueta || 'pareja', data: { ms } });
       }
       await pasarCorreo();
       return;
     }
     try {
-      const con = await CAJA.leer('pareja');
-      nuevas = await CAJA.recibir((Array.isArray(m.cartas) ? m.cartas : []).filter((x) => x && /^\d+-\w+$/.test(x.nombre) && x.cuerpo).map((x) => (esDeLosDos(con, x) ? { ...x, cuerpo: { ...x.cuerpo, cuenta: 'conjunta' }, pasada: 1 } : x)), con && con.e ? paraPareja(con) : null);
+      const con = await CAJA.leer('pareja'), dos = await lasDeLosDos(con);
+      nuevas = await CAJA.recibir((Array.isArray(m.cartas) ? m.cartas : []).filter((x) => x && /^\d+-\w+$/.test(x.nombre) && x.cuerpo).map(aLaConjunta(dos, con)), con && con.e ? paraPareja(con) : null);
       primera = !(await CAJA.leer('conectado')) && m.nombre === 1;
       if (m.v && m.nombre !== 0) await CAJA.poner('conectado', Date.now()); // lo que llega con otro nombre no cuenta: el atajo no lo encontraría
       await CAJA.poner('mal-nombre', m.nombre === 0);
@@ -418,15 +498,18 @@ self.addEventListener('push', (e) => {
       await avisarVentanas();
     } finally {
       // Apple exige enseñar un aviso cada vez; si no, deja de repartirlos.
-      const [titulo, texto] = contar(m, nuevas, primera);
-      await self.registration.showNotification(titulo, { body: texto, icon: 'icono.png', tag: nuevas.length === 1 ? nuevas[0].nombre : 'bycash' });
+      const [titulo, texto] = contar(m, nuevas, primera), una = nuevas.length === 1 ? nuevas[0] : null;
+      await self.registration.showNotification(titulo, { body: texto, icon: 'icono.png', tag: una ? una.nombre : 'bycash', data: { ms: una ? una.ms : 0 } });
     }
     await pasarCorreo();
     await avisarVentanas();
   })());
 });
 self.addEventListener('message', (e) => { if (e.data === 'correo') e.waitUntil(pasarCorreo().then(avisarVentanas)); });
+// Al tocar el aviso de un pago se abre ese gasto (abrirTocado, en alta.js). ByCash se abre ya, sin esperar a nada: el iPhone solo deja hacerlo
+// justo al tocar. Cuál era se deja apuntado, porque cerrada se abre siempre por el principio.
 self.addEventListener('notificationclick', (e) => {
+  const { ms } = e.notification.data || {}, apuntado = ms ? CAJA.poner('tocado', { ms, a: Date.now() }).catch(() => null) : null;
   e.notification.close();
-  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((v) => (v.length ? v[0].focus() : self.clients.openWindow('./'))));
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((v) => (v.length ? v[0].focus() : self.clients.openWindow('./'))).catch(() => null).then(() => apuntado).then(avisarVentanas));
 });
